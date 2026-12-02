@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Attendance">
+<title>Attendance Scanner</title>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  :root{--bg:#f5f6fa;--card:#fff;--ink:#1d1f2b;--muted:#6b7085;--brand:#5034ff;--ok:#00a86b;--warn:#f5a300;--bad:#e0334c;}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+  main{max-width:560px;margin:0 auto;padding:20px 16px 40px}
+  h1{font-size:22px;margin:8px 0 4px}
+  p.sub{color:var(--muted);margin:0 0 20px;font-size:14px}
+  .card{background:var(--card);border-radius:14px;padding:16px;margin-bottom:14px;box-shadow:0 1px 4px rgba(0,0,0,.06)}
+  label{display:block;font-size:13px;color:var(--muted);margin:10px 0 6px}
+  input,select{width:100%;font-size:16px;padding:12px;border:1px solid #d9dce6;border-radius:10px;background:#fff}
+  button{font-size:16px;font-weight:600;padding:13px 16px;border:0;border-radius:10px;background:var(--brand);color:#fff;width:100%;margin-top:12px;cursor:pointer}
+  button.secondary{background:#e9ebf5;color:var(--ink)}
+  button.danger{background:var(--bad)}
+  .row{display:flex;gap:10px}.row>*{flex:1}
+  .hidden{display:none!important}
+  .err{color:var(--bad);font-size:14px;margin-top:10px;min-height:18px}
+  .topbar{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+  .topbar a{color:var(--brand);font-size:14px;text-decoration:none;cursor:pointer}
+  .pill{display:inline-block;background:#ece9ff;color:var(--brand);padding:4px 10px;border-radius:99px;font-size:13px;font-weight:600}
+  ul.list{list-style:none;margin:0;padding:0}
+  ul.list li{display:flex;justify-content:space-between;padding:10px 0;border-bottom:1px solid #eef0f6;font-size:15px}
+  ul.list li span:last-child{color:var(--muted);font-size:13px}
+  .total{font-size:34px;font-weight:800}
+  #reader{width:100%;border-radius:14px;overflow:hidden;background:#000;min-height:260px}
+  #result{border-radius:14px;padding:18px;text-align:center;margin:14px 0;font-weight:700;font-size:20px;background:#e9ebf5;color:var(--muted)}
+  #result small{display:block;font-weight:500;font-size:15px;margin-top:4px}
+  #result.ok{background:var(--ok);color:#fff}
+  #result.already{background:var(--warn);color:#fff}
+  #result.none,#result.error{background:var(--bad);color:#fff}
+</style>
+</head>
+<body>
+<main>
+
+<!-- 1. CONNECT -->
+<section id="s-connect" class="hidden">
+  <h1>Attendance Scanner</h1>
+  <p class="sub">Connect your monday.com account to get started.</p>
+  <div class="card">
+    <label for="token">monday.com API token</label>
+    <input id="token" type="password" placeholder="Paste your token here" autocomplete="off">
+    <button id="btn-connect">Connect</button>
+    <div class="err" id="err-connect"></div>
+    <p class="sub" style="margin-top:12px">Your token stays on this phone only (never sent anywhere except monday.com).</p>
+  </div>
+</section>
+
+<!-- 2. BOARD -->
+<section id="s-board" class="hidden">
+  <div class="topbar"><h1>University</h1><a id="btn-logout">Disconnect</a></div>
+  <p class="sub" id="who"></p>
+  <div class="card">
+    <label for="board">Choose your board</label>
+    <select id="board"></select>
+    <button id="btn-board">Continue</button>
+    <div class="err" id="err-board"></div>
+  </div>
+</section>
+
+<!-- 3. LECTURE -->
+<section id="s-lecture" class="hidden">
+  <div class="topbar"><h1>Lecture</h1><a id="btn-back-board">Change board</a></div>
+  <p class="sub" id="board-name"></p>
+
+  <div class="card">
+    <label for="column">Select a lecture (checkbox column)</label>
+    <select id="column"></select>
+    <label for="new-col">…or create a new lecture</label>
+    <div class="row">
+      <input id="new-col" placeholder="e.g. Lecture 5 – 2 Dec">
+      <button id="btn-create-col" class="secondary" style="margin-top:0;flex:0 0 90px">Create</button>
+    </div>
+    <div class="err" id="err-lecture"></div>
+  </div>
+
+  <div class="card">
+    <div class="topbar"><span class="pill">Scanned this lecture</span><span class="total" id="total">0</span></div>
+    <ul class="list" id="scanned"></ul>
+    <button id="btn-scan">Start scanning</button>
+    <button id="btn-clear" class="secondary">Clear this list</button>
+  </div>
+</section>
+
+<!-- 4. SCAN -->
+<section id="s-scan" class="hidden">
+  <div class="topbar"><h1 id="scan-title">Scanning</h1><span class="pill" id="scan-count">0</span></div>
+  <div id="reader"></div>
+  <div id="result">Point the camera at a student QR code</div>
+  <button id="btn-exit" class="danger">Exit</button>
+</section>
+
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const API = "https://api.monday.com/v2";
+
+/* ---------- small helpers ---------- */
+const store = {
+  get(k, d){ try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  del(k){ try { localStorage.removeItem(k); } catch {} }
+};
+const state = {
+  token: store.get("token", ""),
+  board: store.get("board", null),   // {id, name}
+  column: store.get("column", null)  // {id, title}
+};
+function show(id){
+  ["s-connect","s-board","s-lecture","s-scan"].forEach(s => $(s).classList.toggle("hidden", s !== id));
+  window.scrollTo(0, 0);
+}
+function esc(s){ return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+async function gql(query, variables){
+  const r = await fetch(API, {
+    method: "POST",
+    headers: {"Content-Type":"application/json","Authorization":state.token,"API-Version":"2024-10"},
+    body: JSON.stringify({query, variables})
+  });
+  const j = await r.json();
+  if (j.errors && j.errors.length) throw new Error(j.errors[0].message);
+  if (j.error_message) throw new Error(j.error_message);
+  return j.data;
+}
+
+/* ---------- 1. connect ---------- */
+$("btn-connect").onclick = async () => {
+  const t = $("token").value.trim();
+  $("err-connect").textContent = "";
+  if (!t) { $("err-connect").textContent = "Please paste your token."; return; }
+  state.token = t;
+  try {
+    const d = await gql("{ me { name } }");
+    store.set("token", t);
+    state.me = d.me.name;
+    await loadBoards();
+  } catch (e) {
+    state.token = "";
+    $("err-connect").textContent = "Could not connect: " + e.message;
+  }
+};
+$("btn-logout").onclick = () => {
+  ["token","board","column"].forEach(store.del);
+  state.token = ""; state.board = null; state.column = null;
+  $("token").value = "";
+  show("s-connect");
+};
+
+/* ---------- 2. board ---------- */
+async function loadBoards(){
+  $("err-board").textContent = "";
+  try {
+    if (!state.me) state.me = (await gql("{ me { name } }")).me.name;
+    $("who").textContent = "Connected as " + state.me;
+    const d = await gql("{ boards(limit: 100, order_by: used_at) { id name } }");
+    const boards = d.boards.filter(b => !/^Subitems of/i.test(b.name));
+    $("board").innerHTML = boards.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("");
+    if (state.board && boards.some(b => b.id === state.board.id)) $("board").value = state.board.id;
+    show("s-board");
+  } catch (e) {
+    $("err-connect").textContent = "Error: " + e.message;
+    show("s-connect");
+  }
+}
+$("btn-board").onclick = async () => {
+  const sel = $("board");
+  if (!sel.value) { $("err-board").textContent = "No board selected."; return; }
+  state.board = {id: sel.value, name: sel.options[sel.selectedIndex].text};
+  store.set("board", state.board);
+  await loadColumns();
+};
+$("btn-back-board").onclick = loadBoards;
+
+/* ---------- 3. lecture (column) ---------- */
+async function loadColumns(selectId){
+  $("err-lecture").textContent = "";
+  try {
+    const d = await gql("query($b:[ID!]){ boards(ids:$b){ columns{ id title type } } }", {b: [state.board.id]});
+    const cols = d.boards[0].columns.filter(c => c.type === "checkbox");
+    $("board-name").textContent = "Board: " + state.board.name;
+    $("column").innerHTML = cols.length
+      ? cols.map(c => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("")
+      : `<option value="">No lecture yet – create one below</option>`;
+    const wanted = selectId || (state.column && state.column.id);
+    if (wanted && cols.some(c => c.id === wanted)) $("column").value = wanted;
+    syncColumn();
+    show("s-lecture");
+  } catch (e) {
+    $("err-board").textContent = "Error: " + e.message;
+    show("s-board");
+  }
+}
+function syncColumn(){
+  const sel = $("column");
+  if (sel.value) {
+    state.column = {id: sel.value, title: sel.options[sel.selectedIndex].text};
+    store.set("column", state.column);
+  } else state.column = null;
+  renderScanned();
+}
+$("column").onchange = syncColumn;
+
+$("btn-create-col").onclick = async () => {
+  const title = $("new-col").value.trim();
+  $("err-lecture").textContent = "";
+  if (!title) { $("err-lecture").textContent = "Give the lecture a name."; return; }
+  try {
+    const d = await gql(
+      "mutation($b:ID!,$t:String!){ create_column(board_id:$b, title:$t, column_type:checkbox){ id title } }",
+      {b: state.board.id, t: title});
+    $("new-col").value = "";
+    await loadColumns(d.create_column.id);
+  } catch (e) { $("err-lecture").textContent = "Could not create: " + e.message; }
+};
+
+/* scanned list is stored per board + lecture on this phone */
+const listKey = () => `scans:${state.board.id}:${state.column.id}`;
+function getScans(){ return state.column ? store.get(listKey(), []) : []; }
+function renderScanned(){
+  const list = getScans();
+  $("total").textContent = list.length;
+  $("scanned").innerHTML = list.length
+    ? list.slice().reverse().map(s => `<li><span>${esc(s.name)}</span><span>${esc(s.time)}</span></li>`).join("")
+    : `<li><span style="color:var(--muted)">No student scanned yet</span><span></span></li>`;
+}
+$("btn-clear").onclick = () => {
+  if (!state.column) return;
+  if (confirm("Clear the list on this phone? (Checkboxes in monday.com are not changed.)")) {
+    store.del(listKey()); renderScanned();
+  }
+};
+
+/* ---------- 4. scan ---------- */
+let scanner = null, busy = false, lastCode = "", lastAt = 0;
+
+$("btn-scan").onclick = async () => {
+  if (!state.column) { $("err-lecture").textContent = "Select or create a lecture first."; return; }
+  $("scan-title").textContent = state.column.title;
+  $("scan-count").textContent = getScans().length;
+  setResult("", "Point the camera at a student QR code");
+  show("s-scan");
+  try {
+    scanner = new Html5Qrcode("reader");
+    await scanner.start(
+      {facingMode: "environment"},
+      {fps: 10, qrbox: {width: 240, height: 240}},
+      onCode, () => {});
+  } catch (e) {
+    setResult("error", "Camera unavailable", "Allow camera access in Safari, then try again.");
+  }
+};
+$("btn-exit").onclick = async () => {
+  try { if (scanner) { await scanner.stop(); scanner.clear(); } } catch {}
+  scanner = null;
+  renderScanned();
+  show("s-lecture");
+};
+
+function setResult(cls, title, detail){
+  const r = $("result");
+  r.className = cls;
+  r.innerHTML = esc(title) + (detail ? `<small>${esc(detail)}</small>` : "");
+}
+function beep(freq, ms){
+  try {
+    const c = new (window.AudioContext || window.webkitAudioContext)();
+    const o = c.createOscillator(); o.frequency.value = freq; o.connect(c.destination);
+    o.start(); setTimeout(() => { o.stop(); c.close(); }, ms);
+  } catch {}
+  try { navigator.vibrate && navigator.vibrate(ms); } catch {}
+}
+
+async function onCode(text){
+  const now = Date.now();
+  if (busy || (text === lastCode && now - lastAt < 3000)) return;
+  busy = true; lastCode = text; lastAt = now;
+  try { await handleStudent(text); }
+  catch (e) { setResult("error", "Error", e.message); beep(200, 400); }
+  finally { busy = false; lastAt = Date.now(); }
+}
+
+async function handleStudent(text){
+  // The QR code contains the monday.com item ID (a number). We also accept a monday URL ending in the ID.
+  const m = String(text).match(/\d{5,}/);
+  if (!m) { setResult("none", "Unexistent", "This QR code is not a student ID"); beep(200, 400); return; }
+  const id = m[0];
+
+  let d;
+  try {
+    d = await gql(
+      "query($i:[ID!],$c:[String!]){ items(ids:$i){ id name board{ id } column_values(ids:$c){ id value } } }",
+      {i: [id], c: [state.column.id]});
+  } catch (e) {
+    // monday returns an error for IDs that don't exist at all
+    if (/not exist|not found|invalid|permission/i.test(e.message)) {
+      setResult("none", "Unexistent", "No student with this ID"); beep(200, 400); return;
+    }
+    throw e;
+  }
+  const item = d.items && d.items[0];
+  if (!item || String(item.board.id) !== String(state.board.id)) {
+    setResult("none", "Unexistent", "No student with this ID in " + state.board.name);
+    beep(200, 400); return;
+  }
+
+  const cv = item.column_values[0];
+  let checked = false;
+  try { checked = !!cv && !!cv.value && JSON.parse(cv.value).checked === "true"; } catch {}
+
+  if (checked) {
+    setResult("already", "Already checked", item.name);
+    beep(440, 300); return;
+  }
+
+  await gql(
+    "mutation($b:ID!,$i:ID!,$c:String!,$v:JSON!){ change_column_value(board_id:$b, item_id:$i, column_id:$c, value:$v){ id } }",
+    {b: state.board.id, i: item.id, c: state.column.id, v: JSON.stringify({checked: "true"})});
+
+  const list = getScans();
+  list.push({id: item.id, name: item.name,
+    time: new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})});
+  store.set(listKey(), list);
+  $("scan-count").textContent = list.length;
+  setResult("ok", "Checked ✓", item.name);
+  beep(880, 150);
+}
+
+/* ---------- start ---------- */
+(async function init(){
+  if (!state.token) return show("s-connect");
+  await loadBoards();
+  if (state.board && $("board").value === state.board.id) await loadColumns();
+})();
+</script>
+</body>
+</html>
