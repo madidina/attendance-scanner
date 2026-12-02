@@ -83,10 +83,10 @@
   </div>
 
   <div class="card">
-    <div class="topbar"><span class="pill">Scanned this lecture</span><span class="total" id="total">0</span></div>
+    <div class="topbar"><span class="pill">Checked in this lecture</span><span class="total" id="total">–</span></div>
     <ul class="list" id="scanned"></ul>
     <button id="btn-scan">Start scanning</button>
-    <button id="btn-clear" class="secondary">Clear this list</button>
+    <button id="btn-refresh" class="secondary">Refresh from monday.com</button>
   </div>
 
   <div class="card">
@@ -212,7 +212,7 @@ function syncColumn(){
     state.column = {id: sel.value, title: sel.options[sel.selectedIndex].text};
     store.set("column", state.column);
   } else state.column = null;
-  renderScanned();
+  loadStatus();
 }
 $("column").onchange = syncColumn;
 
@@ -229,22 +229,58 @@ $("btn-create-col").onclick = async () => {
   } catch (e) { $("err-lecture").textContent = "Could not create: " + e.message; }
 };
 
-/* scanned list is stored per board + lecture on this phone */
-const listKey = () => `scans:${state.board.id}:${state.column.id}`;
-function getScans(){ return state.column ? store.get(listKey(), []) : []; }
-function renderScanned(){
-  const list = getScans();
-  $("total").textContent = list.length;
-  $("scanned").innerHTML = list.length
-    ? list.slice().reverse().map(s => `<li><span>${esc(s.name)}</span><span>${esc(s.time)}</span></li>`).join("")
-    : `<li><span style="color:var(--muted)">No student scanned yet</span><span></span></li>`;
+/* Who is already checked: loaded from monday.com when a lecture is selected.
+   Times of scans made on this phone are remembered locally. */
+const roster = {checked: [], total: 0};
+let statusToken = 0;
+const timesKey = () => `times:${state.board.id}:${state.column.id}`;
+function getTimes(){ return state.column ? store.get(timesKey(), {}) : {}; }
+function isChecked(item){
+  const cv = item.column_values && item.column_values[0];
+  try { return !!cv && !!cv.value && JSON.parse(cv.value).checked === "true"; } catch { return false; }
 }
-$("btn-clear").onclick = () => {
-  if (!state.column) return;
-  if (confirm("Clear the list on this phone? (Checkboxes in monday.com are not changed.)")) {
-    store.del(listKey()); renderScanned();
+function counterText(){ return roster.checked.length + " / " + roster.total; }
+function updateCount(){
+  $("total").textContent = counterText();
+  $("scan-count").textContent = counterText();
+}
+async function loadStatus(){
+  const my = ++statusToken;
+  if (!state.column) { roster.checked = []; roster.total = 0; renderScanned(); return; }
+  $("total").textContent = "…";
+  $("err-lecture").textContent = "";
+  try {
+    const q1 = "query($b:[ID!],$c:[String!]){ boards(ids:$b){ items_page(limit:500){ cursor items{ id name column_values(ids:$c){ id value } } } } }";
+    const q2 = "query($k:String!,$c:[String!]){ next_items_page(limit:500, cursor:$k){ cursor items{ id name column_values(ids:$c){ id value } } } }";
+    let d = await gql(q1, {b: [state.board.id], c: [state.column.id]});
+    let page = d.boards[0].items_page;
+    let items = page.items.slice();
+    while (page.cursor) {
+      d = await gql(q2, {k: page.cursor, c: [state.column.id]});
+      page = d.next_items_page;
+      items = items.concat(page.items);
+    }
+    if (my !== statusToken) return; // a newer selection replaced this one
+    roster.total = items.length;
+    roster.checked = items.filter(isChecked).map(it => ({id: it.id, name: it.name}));
+  } catch (e) {
+    if (my !== statusToken) return;
+    $("err-lecture").textContent = "Could not load the list: " + e.message;
   }
-};
+  renderScanned();
+}
+function renderScanned(){
+  const times = getTimes();
+  updateCount();
+  const here = roster.checked.filter(s => times[s.id]);
+  const before = roster.checked.filter(s => !times[s.id]);
+  const rows = here.slice().reverse().map(s => [s.name, "scanned " + times[s.id]])
+    .concat(before.map(s => [s.name, "already checked"]));
+  $("scanned").innerHTML = rows.length
+    ? rows.map(r => `<li><span>${esc(r[0])}</span><span>${esc(r[1])}</span></li>`).join("")
+    : `<li><span style="color:var(--muted)">No student checked yet</span><span></span></li>`;
+}
+$("btn-refresh").onclick = loadStatus;
 
 /* ---------- 4. scan ---------- */
 let scanner = null, busy = false, lastCode = "", lastAt = 0;
@@ -252,7 +288,7 @@ let scanner = null, busy = false, lastCode = "", lastAt = 0;
 $("btn-scan").onclick = async () => {
   if (!state.column) { $("err-lecture").textContent = "Select or create a lecture first."; return; }
   $("scan-title").textContent = state.column.title;
-  $("scan-count").textContent = getScans().length;
+  updateCount();
   setResult("", "Point the camera at a student QR code");
   show("s-scan");
   try {
@@ -319,12 +355,17 @@ async function handleStudent(text){
     beep(200, 400); return;
   }
 
-  const cv = item.column_values[0];
-  let checked = false;
-  try { checked = !!cv && !!cv.value && JSON.parse(cv.value).checked === "true"; } catch {}
-
-  if (checked) {
-    setResult("already", "Already checked", item.name);
+  const times = getTimes();
+  if (times[item.id]) {
+    // scanned earlier with this phone for this lecture
+    setResult("already", "Already scanned", item.name + " – scanned at " + times[item.id]);
+    beep(440, 300); return;
+  }
+  if (isChecked(item)) {
+    // box was already ticked in monday.com (before this session or by someone else)
+    if (!roster.checked.some(s => s.id === item.id)) roster.checked.push({id: item.id, name: item.name});
+    updateCount();
+    setResult("already", "Already checked in monday.com", item.name);
     beep(440, 300); return;
   }
 
@@ -332,11 +373,10 @@ async function handleStudent(text){
     "mutation($b:ID!,$i:ID!,$c:String!,$v:JSON!){ change_column_value(board_id:$b, item_id:$i, column_id:$c, value:$v){ id } }",
     {b: state.board.id, i: item.id, c: state.column.id, v: JSON.stringify({checked: "true"})});
 
-  const list = getScans();
-  list.push({id: item.id, name: item.name,
-    time: new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})});
-  store.set(listKey(), list);
-  $("scan-count").textContent = list.length;
+  times[item.id] = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+  store.set(timesKey(), times);
+  if (!roster.checked.some(s => s.id === item.id)) roster.checked.push({id: item.id, name: item.name});
+  updateCount();
   setResult("ok", "Checked ✓", item.name);
   beep(880, 150);
 }
