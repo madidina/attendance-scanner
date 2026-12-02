@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Student QR codes</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f5f6fa;color:#1d1f2b}
+  header{padding:16px;max-width:700px;margin:0 auto}
+  h1{font-size:22px;margin:0 0 4px}
+  p{color:#6b7085;font-size:14px;margin:0 0 12px}
+  label{display:block;font-size:13px;color:#6b7085;margin:10px 0 6px}
+  select{width:100%;font-size:16px;padding:12px;border:1px solid #d9dce6;border-radius:10px;background:#fff}
+  .bar{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+  button,a.btn{font-size:16px;font-weight:600;padding:12px 16px;border:0;border-radius:10px;background:#5034ff;color:#fff;cursor:pointer;text-decoration:none}
+  button.secondary,a.btn.secondary{background:#e9ebf5;color:#1d1f2b}
+  #msg{margin-top:10px;font-size:14px;min-height:18px}
+  #msg.err{color:#e0334c}
+  #pages{max-width:700px;margin:0 auto;padding:0 16px 40px}
+  .page{background:#fff;border-radius:12px;padding:28px 16px;margin-bottom:16px;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,.06)}
+  .page .qr{display:flex;justify-content:center;margin-bottom:22px}
+  .page .qr img,.page .qr canvas{max-width:100%;height:auto}
+  .line{font-size:22px;margin:6px 0}
+  .line span{display:block;font-size:12px;color:#6b7085;text-transform:uppercase;letter-spacing:.06em}
+  .line b{font-size:26px}
+  @page{margin:12mm}
+  @media print{
+    body{background:#fff}
+    header,#msg{display:none}
+    #pages{max-width:none;padding:0}
+    .page{box-shadow:none;border-radius:0;margin:0;padding:0;height:100vh;
+      display:flex;flex-direction:column;justify-content:center;align-items:center;
+      page-break-after:always;break-after:page}
+    .page:last-child{page-break-after:auto;break-after:auto}
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Student QR codes</h1>
+  <p id="board-name">Loading…</p>
+
+  <div id="setup" class="hidden" style="display:none">
+    <label for="c-first">Column for First Name</label>
+    <select id="c-first"></select>
+    <label for="c-last">Column for Last Name</label>
+    <select id="c-last"></select>
+    <label for="c-id">Column for ID</label>
+    <select id="c-id"></select>
+    <div class="bar">
+      <button id="btn-gen">Generate (1 QR code per page)</button>
+      <button id="btn-print" class="secondary" style="display:none">Print / Save as PDF</button>
+      <a class="btn secondary" href="index.html">← Back to the app</a>
+    </div>
+  </div>
+  <div id="msg"></div>
+</header>
+<div id="pages"></div>
+
+<script>
+"use strict";
+const API = "https://api.monday.com/v2";
+const $ = id => document.getElementById(id);
+function get(k){ try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }
+function put(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+const token = get("token"), board = get("board");
+let columns = [];
+
+async function gql(query, variables){
+  const r = await fetch(API, {method:"POST",
+    headers:{"Content-Type":"application/json","Authorization":token,"API-Version":"2024-10"},
+    body: JSON.stringify({query, variables})});
+  const j = await r.json();
+  if (j.errors && j.errors.length) throw new Error(j.errors[0].message);
+  if (j.error_message) throw new Error(j.error_message);
+  return j.data;
+}
+function esc(s){ return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function fail(t){ $("msg").className = "err"; $("msg").textContent = t; }
+
+function fillSelect(sel, saved, guess){
+  const opts = [`<option value="">(none)</option>`, `<option value="__name">Item name</option>`]
+    .concat(columns.map(c => `<option value="${esc(c.id)}">${esc(c.title)}</option>`));
+  sel.innerHTML = opts.join("");
+  const ids = ["", "__name"].concat(columns.map(c => c.id));
+  if (saved && ids.includes(saved)) { sel.value = saved; return; }
+  const g = columns.find(guess);
+  if (g) sel.value = g.id;
+}
+
+async function init(){
+  if (!token || !board) { fail("Open the main app first, connect, and choose your board. Then come back here."); $("board-name").textContent = ""; return; }
+  $("board-name").textContent = "Board: " + board.name;
+  try {
+    const d = await gql("query($b:[ID!]){ boards(ids:$b){ columns{ id title type } } }", {b:[board.id]});
+    columns = d.boards[0].columns;
+    const saved = get("qrcols") || {};
+    fillSelect($("c-first"), saved.first, c => /first|given|pr[ée]nom/i.test(c.title));
+    fillSelect($("c-last"),  saved.last,  c => /last|family|surname|^nom$/i.test(c.title));
+    fillSelect($("c-id"),    saved.id,    c => c.type === "item_id" || /^\s*(student\s*)?id\s*$/i.test(c.title));
+    $("setup").style.display = "block";
+  } catch (e) { fail("Error: " + e.message); }
+}
+
+async function generate(){
+  const sel = {first: $("c-first").value, last: $("c-last").value, id: $("c-id").value};
+  put("qrcols", sel);
+  $("msg").className = ""; $("msg").textContent = "Loading students…";
+  $("pages").innerHTML = ""; $("btn-print").style.display = "none";
+  const wanted = [...new Set(Object.values(sel).filter(v => v && v !== "__name"))];
+  const fields = "cursor items{ id name" + (wanted.length ? " column_values(ids:$c){ id text }" : "") + " }";
+  const vars = wanted.length ? {b:[board.id], c:wanted} : {b:[board.id]};
+  const decl = wanted.length ? "$b:[ID!],$c:[String!]" : "$b:[ID!]";
+  try {
+    let items = [];
+    let d = await gql(`query(${decl}){ boards(ids:$b){ items_page(limit:500){ ${fields} } } }`, vars);
+    let page = d.boards[0].items_page;
+    items = items.concat(page.items);
+    while (page.cursor) {
+      const v2 = wanted.length ? {c:wanted, k:page.cursor} : {k:page.cursor};
+      const decl2 = wanted.length ? "$c:[String!],$k:String!" : "$k:String!";
+      d = await gql(`query(${decl2}){ next_items_page(limit:500, cursor:$k){ ${fields} } }`, v2);
+      page = d.next_items_page;
+      items = items.concat(page.items);
+    }
+    const val = (it, colId) => {
+      if (!colId) return "";
+      if (colId === "__name") return it.name;
+      const cv = (it.column_values || []).find(x => x.id === colId);
+      return cv && cv.text ? cv.text : "";
+    };
+    const box = $("pages");
+    items.forEach(it => {
+      const p = document.createElement("div");
+      p.className = "page";
+      const qr = document.createElement("div"); qr.className = "qr";
+      p.appendChild(qr);
+      const rows = [["First name", val(it, sel.first)], ["Last name", val(it, sel.last)], ["ID", val(it, sel.id)]];
+      rows.forEach(([label, v], i) => {
+        if (!sel[["first","last","id"][i]]) return;
+        const l = document.createElement("div"); l.className = "line";
+        l.innerHTML = `<span>${label}</span><b>${esc(v)}</b>`;
+        p.appendChild(l);
+      });
+      box.appendChild(p);
+      // The QR code always holds the monday.com item ID, which is what the scanner reads.
+      new QRCode(qr, {text: String(it.id), width: 280, height: 280, correctLevel: QRCode.CorrectLevel.M});
+    });
+    $("msg").textContent = items.length + " students – one page each.";
+    $("btn-print").style.display = items.length ? "inline-block" : "none";
+  } catch (e) { fail("Error: " + e.message); }
+}
+
+$("btn-gen").onclick = generate;
+$("btn-print").onclick = () => window.print();
+init();
+</script>
+</body>
+</html>
