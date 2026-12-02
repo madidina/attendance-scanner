@@ -48,6 +48,9 @@
   <div class="card">
     <label for="token">monday.com API token</label>
     <input id="token" type="password" placeholder="Paste your token here" autocomplete="off">
+    <label style="display:flex;align-items:center;gap:10px;margin-top:14px;color:var(--ink);font-size:15px">
+      <input id="stay" type="checkbox" checked style="width:auto;margin:0"> Stay connected on this phone
+    </label>
     <button id="btn-connect">Connect</button>
     <div class="err" id="err-connect"></div>
     <p class="sub" style="margin-top:12px">Your token stays on this phone only (never sent anywhere except monday.com).</p>
@@ -117,7 +120,7 @@ const store = {
   del(k){ try { localStorage.removeItem(k); } catch {} }
 };
 const state = {
-  token: store.get("token", ""),
+  token: store.get("token", "") || (function(){ try { return JSON.parse(sessionStorage.getItem("token")) || ""; } catch { return ""; } })(),
   board: store.get("board", null),   // {id, name}
   column: store.get("column", null)  // {id, title}
 };
@@ -147,7 +150,13 @@ $("btn-connect").onclick = async () => {
   state.token = t;
   try {
     const d = await gql("{ me { name } }");
-    store.set("token", t);
+    if ($("stay").checked) {
+      store.set("token", t);                       // kept on this phone until you tap Disconnect
+      try { sessionStorage.removeItem("token"); } catch {}
+    } else {
+      store.del("token");                          // forgotten when you close the tab
+      try { sessionStorage.setItem("token", JSON.stringify(t)); } catch {}
+    }
     state.me = d.me.name;
     await loadBoards();
   } catch (e) {
@@ -157,6 +166,7 @@ $("btn-connect").onclick = async () => {
 };
 $("btn-logout").onclick = () => {
   ["token","board","column"].forEach(store.del);
+  try { sessionStorage.removeItem("token"); } catch {}
   state.token = ""; state.board = null; state.column = null;
   $("token").value = "";
   show("s-connect");
@@ -237,7 +247,10 @@ const timesKey = () => `times:${state.board.id}:${state.column.id}`;
 function getTimes(){ return state.column ? store.get(timesKey(), {}) : {}; }
 function isChecked(item){
   const cv = item.column_values && item.column_values[0];
-  try { return !!cv && !!cv.value && JSON.parse(cv.value).checked === "true"; } catch { return false; }
+  if (!cv) return false;
+  if (cv.checked === true) return true;             // official checkbox field
+  if (typeof cv.text === "string" && cv.text.trim().toLowerCase() === "v") return true;
+  try { const c = JSON.parse(cv.value).checked; return c === true || c === "true"; } catch { return false; }
 }
 function counterText(){ return roster.checked.length + " / " + roster.total; }
 function updateCount(){
@@ -250,8 +263,8 @@ async function loadStatus(){
   $("total").textContent = "…";
   $("err-lecture").textContent = "";
   try {
-    const q1 = "query($b:[ID!],$c:[String!]){ boards(ids:$b){ items_page(limit:500){ cursor items{ id name column_values(ids:$c){ id value } } } } }";
-    const q2 = "query($k:String!,$c:[String!]){ next_items_page(limit:500, cursor:$k){ cursor items{ id name column_values(ids:$c){ id value } } } }";
+    const q1 = "query($b:[ID!],$c:[String!]){ boards(ids:$b){ items_page(limit:500){ cursor items{ id name column_values(ids:$c){ id value text ... on CheckboxValue { checked } } } } } }";
+    const q2 = "query($k:String!,$c:[String!]){ next_items_page(limit:500, cursor:$k){ cursor items{ id name column_values(ids:$c){ id value text ... on CheckboxValue { checked } } } } }";
     let d = await gql(q1, {b: [state.board.id], c: [state.column.id]});
     let page = d.boards[0].items_page;
     let items = page.items.slice();
@@ -340,7 +353,7 @@ async function handleStudent(text){
   let d;
   try {
     d = await gql(
-      "query($i:[ID!],$c:[String!]){ items(ids:$i){ id name board{ id } column_values(ids:$c){ id value } } }",
+      "query($i:[ID!],$c:[String!]){ items(ids:$i){ id name board{ id } column_values(ids:$c){ id value text ... on CheckboxValue { checked } } } }",
       {i: [id], c: [state.column.id]});
   } catch (e) {
     // monday returns an error for IDs that don't exist at all

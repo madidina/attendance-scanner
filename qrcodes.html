@@ -45,7 +45,7 @@
   <div id="setup" class="hidden" style="display:none">
     <label for="c-first">Column for First Name</label>
     <select id="c-first"></select>
-    <label for="c-last">Column for Last Name (Item name)</label>
+    <label for="c-last">Column for Last Name</label>
     <select id="c-last"></select>
     <label for="c-id">Column for ID</label>
     <select id="c-id"></select>
@@ -65,7 +65,8 @@ const API = "https://api.monday.com/v2";
 const $ = id => document.getElementById(id);
 function get(k){ try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }
 function put(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
-const token = get("token"), board = get("board");
+function sget(k){ try { return JSON.parse(sessionStorage.getItem(k)); } catch { return null; } }
+const token = get("token") || sget("token"), board = get("board");
 let columns = [];
 
 async function gql(query, variables){
