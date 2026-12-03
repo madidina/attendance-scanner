@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test caméra</title>
+<style>
+  body { font-family: -apple-system, sans-serif; margin: 16px; background: #fff; color: #111; }
+  button { font-size: 18px; padding: 14px; width: 100%; margin-bottom: 12px; }
+  video { width: 100%; max-height: 50vh; background: #000; }
+  #result { font-size: 16px; white-space: pre-wrap; margin: 12px 0; }
+</style>
+</head>
+<body>
+<h2>Test caméra</h2>
+<button id="start">Démarrer la caméra</button>
+<button id="stop">Arrêter</button>
+<video id="video" playsinline autoplay muted></video>
+<div id="result">En attente.</div>
+<script>
+  const video = document.getElementById('video');
+  const result = document.getElementById('result');
+  let stream = null;
+
+  function stop() {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = null;
+    video.srcObject = null;
+  }
+
+  document.getElementById('start').onclick = async () => {
+    stop();
+    const context = window.self === window.top ? 'page seule' : 'intégrée (iframe)';
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      result.textContent = 'ÉCHEC : caméra non disponible ici.\nContexte : ' + context;
+      return;
+    }
+    result.textContent = 'Demande d\'accès...';
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+      video.srcObject = stream;
+      await video.play();
+      result.textContent = 'Accès accordé.\nContexte : ' + context +
+        '\nVérifiez : l\'image s\'affiche-t-elle DANS la page (et non en plein écran) ?\n' + navigator.userAgent;
+    } catch (e) {
+      result.textContent = 'ÉCHEC : ' + e.name + ' - ' + e.message + '\nContexte : ' + context + '\n' + navigator.userAgent;
+    }
+  };
+  document.getElementById('stop').onclick = () => { stop(); result.textContent = 'Caméra arrêtée.'; };
+</script>
+</body>
+</html>
