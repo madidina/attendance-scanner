@@ -30,6 +30,22 @@ Camera access on iPhone only works on a secure (https) website, and GitHub Pages
 3. Tap **Start scanning** and allow the camera.
 4. Optional: Share button → **Add to Home Screen** to get an app icon.
 
+## Putting the QR code PDFs into monday.com
+
+On the "Student QR codes" page you can create one PDF per student and add it to the student's row (in a **File** column).
+
+**Option A – Download a ZIP (no setup).** Tap **Download all PDFs (ZIP)**, unzip it, and drag each PDF into the right row in monday.com.
+
+**Option B – Automatic upload (one-time setup, free, ~10 minutes).** monday.com blocks files sent straight from a web page, so a small relay forwards them. It stores nothing.
+1. Create a free account at cloudflare.com.
+2. In the dashboard open **Workers & Pages** → **Create** → **Create Worker**. Name it `monday-relay` and click **Deploy**.
+3. Click **Edit code**, delete everything, paste the content of `relay-worker.js`, then click **Deploy**.
+4. Copy the address of your worker (looks like `https://monday-relay.your-name.workers.dev`).
+5. In the app, paste it in **Upload relay address** (it is remembered), then tap **Upload PDFs to monday.com**.
+
+Optional hardening: in `relay-worker.js`, replace `"*"` by your GitHub Pages address (e.g. `"https://your-name.github.io"`) so only your app can use the relay.
+The relay is your own, so your token only passes through your own Cloudflare account on its way to monday.com.
+
 ## Messages while scanning
 | Message | Meaning |
 |---|---|

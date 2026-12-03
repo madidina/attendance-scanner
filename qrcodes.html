@@ -6,6 +6,7 @@
 <title>Student QR codes</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <style>
   *{box-sizing:border-box}
   body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f5f6fa;color:#1d1f2b}
@@ -58,7 +59,7 @@
   <div id="setup" style="display:none">
     <label for="c-first">Column for First Name</label>
     <select id="c-first"></select>
-    <label for="c-last">Column for Last Name</label>
+    <label for="c-last">Column for Last Name (Item name)</label>
     <select id="c-last"></select>
     <label for="c-id">Column for ID</label>
     <select id="c-id"></select>
@@ -79,8 +80,14 @@
         <label for="new-file">Name of the new column (created if it doesn't exist)</label>
         <input id="new-file" type="text" value="QR code">
       </div>
+      <label for="relay">Upload relay address</label>
+      <input id="relay" type="text" placeholder="https://monday-relay.your-name.workers.dev" autocapitalize="off" autocorrect="off">
+      <p style="margin:6px 0 0">monday.com blocks files sent straight from a web page, so uploads go through a small free relay (setup steps in README.md).</p>
       <label class="check" style="margin-top:14px"><input id="skip" type="checkbox" checked> Skip students who already have a file in this column</label>
-      <div class="bar"><button id="btn-upload">Upload PDFs to monday.com</button></div>
+      <div class="bar">
+        <button id="btn-upload">Upload PDFs to monday.com</button>
+        <button id="btn-zip" class="secondary">Download all PDFs (ZIP)</button>
+      </div>
       <progress id="pbar" value="0" max="1" style="display:none"></progress>
       <div id="up-log"></div>
     </div>
@@ -112,14 +119,14 @@ function esc(s){ return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&l
 function fail(t){ $("msg").className = "err"; $("msg").textContent = t; }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-function fillSelect(sel, saved, guess){
+function fillSelect(sel, saved, guess, fallback){
   const opts = [`<option value="">(none)</option>`, `<option value="__name">Item name</option>`]
     .concat(columns.map(c => `<option value="${esc(c.id)}">${esc(c.title)}</option>`));
   sel.innerHTML = opts.join("");
   const ids = ["", "__name"].concat(columns.map(c => c.id));
   if (saved && ids.includes(saved)) { sel.value = saved; return; }
   const g = columns.find(guess);
-  if (g) sel.value = g.id;
+  if (g) sel.value = g.id; else if (fallback) sel.value = fallback;
 }
 
 /* ---------- file column: only the ones you ticked are listed ---------- */
@@ -183,7 +190,7 @@ async function init(){
     columns = d.boards[0].columns;
     const saved = get("qrcols") || {};
     fillSelect($("c-first"), saved.first, c => /first|given|pr[ée]nom/i.test(c.title));
-    fillSelect($("c-last"),  saved.last,  c => /last|family|surname|^nom$/i.test(c.title));
+    fillSelect($("c-last"),  saved.last,  c => /last|family|surname|^nom$/i.test(c.title), "__name");
     fillSelect($("c-id"),    saved.id,    c => c.type === "item_id" || /^\s*(student\s*)?id\s*$/i.test(c.title));
     renderFileSelect();
     $("setup").style.display = "block";
@@ -285,16 +292,24 @@ function fileName(it, sel){
   return (parts.join("_") || ("student_" + it.id)) + ".pdf";
 }
 
+function uploadEndpoint(){
+  const r = $("relay").value.trim();
+  if (!r) return "https://api.monday.com/v2/file";   // direct: monday.com usually blocks this from web pages
+  if (!/^https:\/\//i.test(r)) throw new Error("The relay address must start with https://");
+  return r;
+}
 async function uploadFile(itemId, colId, blob, filename){
   if (!/^\d+$/.test(String(itemId)) || !/^[\w-]+$/.test(colId)) throw new Error("Unexpected ID format.");
   for (let attempt = 0; attempt < 2; attempt++) {
     const fd = new FormData();
     fd.append("query", `mutation($file: File!){ add_file_to_column(item_id: ${itemId}, column_id: "${colId}", file: $file){ id } }`);
     fd.append("variables[file]", blob, filename);
-    const r = await fetch("https://api.monday.com/v2/file", {method: "POST",
+    const r = await fetch(uploadEndpoint(), {method: "POST",
       headers: {"Authorization": token, "API-Version": "2024-10"}, body: fd});
     if (r.status === 429 && attempt === 0) { await sleep(6000); continue; }   // rate limit: wait, retry once
-    const j = await r.json();
+    const text = await r.text();
+    let j;
+    try { j = JSON.parse(text); } catch { throw new Error("HTTP " + r.status + ": " + text.slice(0, 120)); }
     if (j.errors && j.errors.length) throw new Error(j.errors[0].message);
     if (j.error_message) throw new Error(j.error_message);
     return j.data;
@@ -337,7 +352,9 @@ async function uploadAll(){
         ok++;
       } catch (e) {
         if (e instanceof TypeError) {               // the browser could not reach monday.com's upload service
-          aborted = "The browser could not send the file to monday.com (" + e.message + "). It may block uploads made from a web page.";
+          aborted = $("relay").value.trim()
+            ? "Could not reach your relay (" + e.message + "). Check the address and that the relay is deployed."
+            : "monday.com blocks files sent straight from a web page (" + e.message + "). Set up the free relay (see README.md) and paste its address above, or use “Download all PDFs (ZIP)”.";
           break;
         }
         failed.push(`${it.name}: ${e.message}`);
@@ -353,9 +370,45 @@ async function uploadAll(){
   } finally { btn.disabled = false; }
 }
 
+/* ---------- ZIP of all PDFs (no relay needed; drag the files into monday.com yourself) ---------- */
+async function zipAll(){
+  const btn = $("btn-zip"), log = $("up-log"), bar = $("pbar");
+  btn.disabled = true; log.className = ""; log.textContent = "";
+  try {
+    if (!window.JSZip) throw new Error("ZIP library did not load (check your internet connection).");
+    const sel = currentSel();
+    log.textContent = "Loading students…";
+    const items = await loadStudents(sel);
+    const zip = new JSZip(), used = new Set();
+    bar.style.display = "block"; bar.max = items.length || 1; bar.value = 0;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      log.textContent = `Creating PDF ${i + 1} / ${items.length} – ${it.name}`;
+      let name = fileName(it, sel);
+      if (used.has(name)) name = name.replace(/\.pdf$/, "_" + it.id + ".pdf");
+      used.add(name);
+      zip.file(name, makePdf(it, sel));
+      bar.value = i + 1;
+      if (i % 10 === 9) await sleep(0);              // let the screen refresh
+    }
+    log.textContent = "Packing the ZIP…";
+    const out = await zip.generateAsync({type: "blob"});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(out); a.download = "student-qr-codes.zip";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    log.textContent = "ZIP ready: " + items.length + " PDFs.";
+  } catch (e) {
+    log.innerHTML = `<span class="bad">Error: ${esc(e.message)}</span>`;
+  } finally { btn.disabled = false; }
+}
+
+$("relay").value = get("relay") || "";
+$("relay").oninput = () => put("relay", $("relay").value.trim());
 $("btn-gen").onclick = generate;
 $("btn-print").onclick = () => window.print();
 $("btn-upload").onclick = uploadAll;
+$("btn-zip").onclick = zipAll;
 init();
 </script>
 </body>
