@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attendance Scanner</title>
+<script src="https://cdn.jsdelivr.net/npm/monday-sdk-js@0.5.5/dist/main.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<style>
+  body { font-family: -apple-system, sans-serif; margin: 16px; background: #fff; color: #111; }
+  button { font-size: 18px; padding: 14px; width: 100%; margin-bottom: 12px; }
+  canvas { width: 100%; max-height: 50vh; object-fit: contain; background: #000; }
+  video { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0.01; }
+  select { font-size: 18px; width: 100%; padding: 10px; margin: 6px 0 12px; }
+  #qr.ok { color: #00794a; } #qr.warn { color: #b35c00; } #qr.bad { color: #c0182b; }
+  #qr { font-size: 22px; font-weight: bold; overflow-wrap: anywhere; }
+  #result { font-size: 16px; white-space: pre-wrap; margin: 12px 0; }
+</style>
+</head>
+<body>
+<h2>Attendance Scanner</h2>
+<label for="lecture">Lecture</label>
+<select id="lecture"><option value="">Loading...</option></select>
+<button id="start">Start camera</button>
+<button id="rotate">Rotate picture</button>
+<button id="stop">Stop</button>
+<div id="qr">Choose a lecture, then start the camera.</div>
+<canvas id="canvas" width="480" height="640"></canvas>
+<div id="result">Waiting.</div>
+
+<video id="video" playsinline muted></video>
+<script>
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const result = document.getElementById('result');
+let stream = null, worker = null, timer = null, frames = 0, run = 0;
+
+function stop() {
+  run++;
+  clearInterval(timer);
+  if (worker) worker.terminate();
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  worker = stream = null;
+  video.srcObject = null;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+let turns = isIOS ? 1 : 0; // quarter turns clockwise
+try {
+  const saved = localStorage.getItem('turns');
+  if (saved !== null) turns = Number(saved) % 4;
+} catch (e) {}
+
+function show(source, w, h) {
+  const cw = turns % 2 ? h : w, ch = turns % 2 ? w : h;
+  if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+  ctx.save();
+  ctx.translate(cw / 2, ch / 2);
+  ctx.rotate(turns * Math.PI / 2);
+  ctx.drawImage(source, -w / 2, -h / 2, w, h);
+  ctx.restore();
+  frames++;
+  result.textContent = 'Camera running (frame ' + frames + ')';
+  if (!window.jsQR) { result.textContent += '\nQR library did not load.'; return; }
+  const image = ctx.getImageData(0, 0, cw, ch);
+  const code = jsQR(image.data, cw, ch);
+  if (code && code.data) handleCode(code.data);
+}
+
+async function openCamera() {
+  stop();
+  frames = 0;
+  const mine = run;
+  const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+  if (mine !== run) { s.getTracks().forEach(t => t.stop()); throw new Error('cancelled'); }
+  stream = s;
+}
+
+async function startWithVideo() { // computers and other devices
+  try {
+    await openCamera();
+    video.srcObject = stream;
+    await video.play();
+    timer = setInterval(() => {
+      if (video.videoWidth) show(video, video.videoWidth, video.videoHeight);
+    }, 100);
+  } catch (e) { result.textContent = 'FAILED: ' + e.name + ' - ' + e.message; }
+}
+
+const workerCode = `
+onmessage = async (event) => {
+  try {
+    if (!self.MediaStreamTrackProcessor) throw new Error('MediaStreamTrackProcessor not available');
+    const reader = new MediaStreamTrackProcessor({ track: event.data }).readable.getReader();
+    let last = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (Date.now() - last > 100) {
+        last = Date.now();
+        const bitmap = await createImageBitmap(value);
+        postMessage({ bitmap }, [bitmap]);
+      }
+      value.close();
+    }
+  } catch (e) { postMessage({ error: e.name + ' - ' + e.message }); }
+};`;
+
+async function startWithoutVideo() { // iPhone: avoids full screen
+  try {
+    await openCamera();
+    result.textContent = 'Starting...';
+    worker = new Worker(URL.createObjectURL(new Blob([workerCode], { type: 'text/javascript' })));
+    worker.onmessage = ({ data }) => {
+      if (data.error) { result.textContent = 'FAILED: ' + data.error; return; }
+      show(data.bitmap, data.bitmap.width, data.bitmap.height);
+      data.bitmap.close();
+    };
+    const track = stream.getVideoTracks()[0].clone();
+    worker.postMessage(track, [track]);
+  } catch (e) { result.textContent = 'FAILED: ' + e.name + ' - ' + e.message; }
+}
+
+document.getElementById('start').onclick = () => {
+  if (!lecture.value) { say('Choose a lecture first.', 'warn'); return; }
+  lastId = null;
+  say('Point the camera at a QR code.', '');
+  if (isIOS) startWithoutVideo(); else startWithVideo();
+};
+document.getElementById('rotate').onclick = () => {
+  turns = (turns + 1) % 4;
+  try { localStorage.setItem('turns', turns); } catch (e) {}
+};
+
+document.getElementById('stop').onclick = () => { stop(); result.textContent = 'Stopped.'; };
+
+// ---- monday.com: uses the logged-in user's session, no personal token ----
+const monday = window.mondaySdk ? window.mondaySdk() : null;
+const lecture = document.getElementById('lecture');
+let boardId = null, busy = false, lastId = null;
+
+function say(text, kind) {
+  const el = document.getElementById('qr');
+  el.textContent = text;
+  el.className = kind;
+}
+
+async function api(query, variables) {
+  const response = await monday.api(query, { variables });
+  if (response.errors || !response.data) {
+    throw new Error(response.errors ? response.errors[0].message : response.error_message || 'No data');
+  }
+  return response.data;
+}
+
+async function loadLectures() {
+  try {
+    if (!monday) throw new Error('monday library did not load');
+    const context = (await monday.get('context')).data;
+    boardId = String(context.boardId || context.boardIds[0]);
+    const data = await api('query ($b: [ID!]) { boards(ids: $b) { columns { id title type } } }', { b: [boardId] });
+    const columns = data.boards[0].columns.filter(c => c.type === 'checkbox');
+    lecture.replaceChildren(new Option(columns.length ? 'Choose a lecture' : 'No checkbox column on this board', ''));
+    columns.forEach(c => lecture.add(new Option(c.title, c.id)));
+  } catch (e) { say('Could not load the board: ' + e.message, 'bad'); }
+}
+
+async function handleCode(text) {
+  const match = text.match(/\d{5,}/);
+  const id = match ? match[0] : text;
+  const column = lecture.value;
+  if (busy || !column || id === lastId) return;
+  busy = true;
+  lastId = id;
+  try {
+    if (!match) { say('Not found on this board', 'bad'); return; }
+    say('Checking...', '');
+    const data = await api(
+      'query ($i: [ID!], $c: [String!]) { items(ids: $i) { name board { id } column_values(ids: $c) { ... on CheckboxValue { checked } } } }',
+      { i: [id], c: [column] });
+    const item = data.items[0];
+    if (!item || String(item.board.id) !== boardId) { say('Not found on this board', 'bad'); return; }
+    if (item.column_values[0] && item.column_values[0].checked) { say('Already checked: ' + item.name, 'warn'); return; }
+    await api(
+      'mutation ($b: ID!, $i: ID!, $c: String!, $v: JSON!) { change_column_value(board_id: $b, item_id: $i, column_id: $c, value: $v) { id } }',
+      { b: boardId, i: id, c: column, v: JSON.stringify({ checked: 'true' }) });
+    say('Checked: ' + item.name, 'ok');
+  } catch (e) {
+    lastId = null; // allow a new try
+    say('NOT saved: ' + e.message, 'bad');
+  } finally { busy = false; }
+}
+
+lecture.onchange = () => { lastId = null; say('Lecture selected. Start the camera.', ''); };
+loadLectures();
+</script>
+</body>
+</html>
