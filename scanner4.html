@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Attendance Scanner</title>
+<title>QR Check</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/monday-sdk-js@0.5.5/dist/main.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
@@ -21,26 +21,26 @@
 </style>
 </head>
 <body>
-<h2>Attendance Scanner</h2>
-<label for="lecture">Lecture</label>
-<select id="lecture"><option value="">Loading...</option></select>
+<h2>QR Check</h2>
+<label for="checklist">Checklist (checkbox column)</label>
+<select id="checklist"><option value="">Loading...</option></select>
 <button id="start">Start camera</button>
 <button id="rotate">Rotate picture</button>
 <button id="stop">Stop</button>
-<div id="qr">Choose a lecture, then start the camera.</div>
+<div id="qr">Choose a checklist, then start the camera.</div>
 <canvas id="canvas" width="480" height="640"></canvas>
 <div id="result">Waiting.</div>
 
 <hr>
-<h2>Student QR codes</h2>
+<h2>Item QR codes</h2>
 <label for="qrcol">Files column for the QR codes</label>
 <select id="qrcol"></select>
 <input id="newname" value="QR Code" aria-label="New column name">
-<label for="first">First name</label>
-<select id="first"></select>
-<label for="last">Last name</label>
-<select id="last"></select>
-<button id="prepare">Check students</button>
+<label for="main">Label text</label>
+<select id="main"></select>
+<label for="extra">Extra label text (optional)</label>
+<select id="extra"></select>
+<button id="prepare">Check items</button>
 <button id="generate" hidden></button>
 <div id="gen" role="status"></div>
 <video id="video" playsinline muted></video>
@@ -140,7 +140,7 @@ async function startWithoutVideo() { // iPhone: avoids full screen
 }
 
 document.getElementById('start').onclick = () => {
-  if (!lecture.value) { say('Choose a lecture first.', 'warn'); return; }
+  if (!checklist.value) { say('Choose a checklist first.', 'warn'); return; }
   lastId = null;
   say('Point the camera at a QR code.', '');
   if (isIOS) startWithoutVideo(); else startWithVideo();
@@ -154,7 +154,7 @@ document.getElementById('stop').onclick = () => { stop(); result.textContent = '
 
 // ---- monday.com: uses the logged-in user's session, no personal token ----
 const monday = window.mondaySdk ? window.mondaySdk() : null;
-const lecture = document.getElementById('lecture');
+const checklist = document.getElementById('checklist');
 let boardId = null, busy = false, lastId = null;
 
 function say(text, kind) {
@@ -171,15 +171,15 @@ async function api(query, variables) {
   return response.data;
 }
 
-async function loadLectures() {
+async function loadChecklists() {
   try {
     if (!monday) throw new Error('monday library did not load');
     const context = (await monday.get('context')).data;
     boardId = String(context.boardId || context.boardIds[0]);
     const data = await api('query ($b: [ID!]) { boards(ids: $b) { columns { id title type } } }', { b: [boardId] });
     const columns = data.boards[0].columns.filter(c => c.type === 'checkbox');
-    lecture.replaceChildren(new Option(columns.length ? 'Choose a lecture' : 'No checkbox column on this board', ''));
-    columns.forEach(c => lecture.add(new Option(c.title, c.id)));
+    checklist.replaceChildren(new Option(columns.length ? 'Choose a checklist' : 'No checkbox column on this board', ''));
+    columns.forEach(c => checklist.add(new Option(c.title, c.id)));
     fillQrChoices(data.boards[0].columns);
   } catch (e) { say('Could not load the board: ' + e.message, 'bad'); }
 }
@@ -187,7 +187,7 @@ async function loadLectures() {
 async function handleCode(text) {
   const match = text.match(/\d{5,}/);
   const id = match ? match[0] : text;
-  const column = lecture.value;
+  const column = checklist.value;
   if (busy || !column || id === lastId) return;
   busy = true;
   lastId = id;
@@ -210,10 +210,10 @@ async function handleCode(text) {
   } finally { busy = false; }
 }
 
-lecture.onchange = () => { lastId = null; say('Lecture selected. Start the camera.', ''); };
-loadLectures();
+checklist.onchange = () => { lastId = null; say('Checklist selected. Start the camera.', ''); };
+loadChecklists();
 
-// ---- QR codes: one PNG per student, only where the file cell is empty ----
+// ---- QR codes: one PNG per item, only where the file cell is empty ----
 const $ = id => document.getElementById(id);
 let plan = null, working = false;
 
@@ -225,10 +225,8 @@ function fillQrChoices(all, selected) {
   $('newname').hidden = $('qrcol').value !== '';
   if (selected) return; // keep the name choices
   const texts = all.filter(c => c.type === 'text');
-  [['first', /pr[ée]nom|first/i, 'None'], ['last', /^nom|last/i, 'Item name']].forEach(([id, pattern, none]) => {
+  [['main', 'Item name'], ['extra', 'None']].forEach(([id, none]) => {
     $(id).replaceChildren(new Option(none, ''), ...texts.map(c => new Option(c.title, c.id)));
-    const found = texts.find(c => pattern.test(c.title));
-    if (found) $(id).value = found.id;
   });
 }
 
@@ -253,13 +251,13 @@ async function allItems(columnIds) {
 }
 
 function resetPlan() { plan = null; $('generate').hidden = true; $('gen').textContent = ''; }
-['first', 'last', 'newname'].forEach(id => $(id).oninput = resetPlan);
+['extra', 'main', 'newname'].forEach(id => $(id).oninput = resetPlan);
 $('qrcol').onchange = () => { $('newname').hidden = $('qrcol').value !== ''; resetPlan(); };
 
 async function prepare() {
   resetPlan();
   const column = $('qrcol').value, title = $('newname').value.trim();
-  const first = $('first').value, last = $('last').value;
+  const extra = $('extra').value, main = $('main').value;
   if (!boardId) throw new Error('Board not loaded');
   if (!column && !title) throw new Error('Enter a name for the new column');
   $('gen').textContent = 'Reading the board...';
@@ -269,15 +267,15 @@ async function prepare() {
     const same = data.boards[0].columns.find(c => c.type === 'file' && c.title.toLowerCase() === title.toLowerCase());
     if (same) target = same.id;
   }
-  const ids = [target, first, last].filter(Boolean);
+  const ids = [target, extra, main].filter(Boolean);
   const items = await allItems(ids.length ? ids : ['name']);
   const cell = (item, id) => item.column_values.find(v => v.id === id);
   const todo = items.filter(i => !target || !hasFile(cell(i, target))).map(i => ({
     id: i.id,
-    label: [first ? cell(i, first)?.text : '', last ? cell(i, last)?.text : i.name].filter(Boolean).join(' ') || i.name
+    label: [main ? cell(i, main)?.text : i.name, extra ? cell(i, extra)?.text : ''].filter(Boolean).join(' ') || i.name
   }));
   plan = { column: target, title, todo };
-  $('gen').textContent = todo.length + ' QR code(s) to create, ' + (items.length - todo.length) + ' student(s) skipped (file already there).' +
+  $('gen').textContent = todo.length + ' QR code(s) to create, ' + (items.length - todo.length) + ' item(s) skipped (file already there).' +
     (target ? '' : '\nThe column "' + title + '" will be created.');
   $('generate').textContent = 'Generate ' + todo.length + ' QR code(s)';
   $('generate').hidden = todo.length === 0;
@@ -311,18 +309,18 @@ async function generate() {
       .concat({ id: job.column, title: job.title, type: 'file' }), job.column);
   }
   let done = 0, skipped = 0;
-  for (const student of job.todo) {
-    $('gen').textContent = 'Uploading ' + (done + skipped + 1) + ' / ' + job.todo.length + ' : ' + student.label;
+  for (const entry of job.todo) {
+    $('gen').textContent = 'Uploading ' + (done + skipped + 1) + ' / ' + job.todo.length + ' : ' + entry.label;
     try {
       // check again just before sending, so an existing file is never doubled
       const now = await api('query ($i: [ID!], $c: [String!]) { items(ids: $i) { column_values(ids: $c) { id text value } } }',
-        { i: [student.id], c: [job.column] });
+        { i: [entry.id], c: [job.column] });
       if (hasFile(now.items[0].column_values[0])) { skipped++; continue; }
       await api('mutation ($file: File!, $i: ID!, $c: String!) { add_file_to_column(item_id: $i, column_id: $c, file: $file) { id } }',
-        { file: await qrImage(student.id, student.label), i: student.id, c: job.column });
+        { file: await qrImage(entry.id, entry.label), i: entry.id, c: job.column });
       done++;
     } catch (e) {
-      throw new Error('Stopped at ' + student.label + ' after ' + done + ' upload(s): ' + e.message);
+      throw new Error('Stopped at ' + entry.label + ' after ' + done + ' upload(s): ' + e.message);
     }
   }
   $('gen').textContent = 'Done: ' + done + ' QR code(s) added' + (skipped ? ', ' + skipped + ' skipped' : '') + '.';
@@ -331,7 +329,7 @@ async function generate() {
 async function guard(task) {
   if (working) return;
   working = true;
-  const controls = ['qrcol', 'newname', 'first', 'last', 'prepare', 'generate'];
+  const controls = ['qrcol', 'newname', 'extra', 'main', 'prepare', 'generate'];
   controls.forEach(id => $(id).disabled = true);
   try { await task(); }
   catch (e) { plan = null; $('gen').textContent = 'ERROR: ' + (e.message || JSON.stringify(e)); }
