@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Camera test 2</title>
+<style>
+  body { font-family: -apple-system, sans-serif; margin: 16px; background: #fff; color: #111; }
+  button { font-size: 18px; padding: 14px; width: 100%; margin-bottom: 12px; }
+  canvas { width: 100%; max-height: 50vh; object-fit: contain; background: #000; }
+  video { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0.01; }
+  #result { font-size: 16px; white-space: pre-wrap; margin: 12px 0; }
+</style>
+</head>
+<body>
+<h2>Camera test 2</h2>
+<button id="a">Method A (hidden video)</button>
+<button id="b">Method B (no video)</button>
+<button id="stop">Stop</button>
+<canvas id="canvas" width="480" height="640"></canvas>
+<div id="result">Waiting.</div>
+<video id="video" playsinline muted></video>
+<script>
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const result = document.getElementById('result');
+let stream = null, worker = null, timer = null, frames = 0, run = 0;
+
+function stop() {
+  run++;
+  clearInterval(timer);
+  if (worker) worker.terminate();
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  worker = stream = null;
+  video.srcObject = null;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+function show(source, w, h, label) {
+  if (canvas.width !== w) { canvas.width = w; canvas.height = h; }
+  ctx.drawImage(source, 0, 0, w, h);
+  frames++;
+  result.textContent = label + ': frames received = ' + frames;
+}
+
+async function openCamera() {
+  stop();
+  frames = 0;
+  const mine = run;
+  const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+  if (mine !== run) { s.getTracks().forEach(t => t.stop()); throw new Error('cancelled'); }
+  stream = s;
+}
+
+document.getElementById('a').onclick = async () => {
+  try {
+    await openCamera();
+    video.srcObject = stream;
+    await video.play();
+    timer = setInterval(() => {
+      if (video.videoWidth) show(video, video.videoWidth, video.videoHeight, 'Method A');
+    }, 100);
+  } catch (e) { result.textContent = 'Method A FAILED: ' + e.name + ' - ' + e.message; }
+};
+
+const workerCode = `
+onmessage = async (event) => {
+  try {
+    if (!self.MediaStreamTrackProcessor) throw new Error('MediaStreamTrackProcessor not available');
+    const reader = new MediaStreamTrackProcessor({ track: event.data }).readable.getReader();
+    let last = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (Date.now() - last > 100) {
+        last = Date.now();
+        const bitmap = await createImageBitmap(value);
+        postMessage({ bitmap }, [bitmap]);
+      }
+      value.close();
+    }
+  } catch (e) { postMessage({ error: e.name + ' - ' + e.message }); }
+};`;
+
+document.getElementById('b').onclick = async () => {
+  try {
+    await openCamera();
+    result.textContent = 'Method B: starting...';
+    worker = new Worker(URL.createObjectURL(new Blob([workerCode], { type: 'text/javascript' })));
+    worker.onmessage = ({ data }) => {
+      if (data.error) { result.textContent = 'Method B FAILED: ' + data.error; return; }
+      show(data.bitmap, data.bitmap.width, data.bitmap.height, 'Method B');
+      data.bitmap.close();
+    };
+    const track = stream.getVideoTracks()[0].clone();
+    worker.postMessage(track, [track]);
+  } catch (e) { result.textContent = 'Method B FAILED: ' + e.name + ' - ' + e.message; }
+};
+
+document.getElementById('stop').onclick = () => { stop(); result.textContent = 'Stopped.'; };
+</script>
+</body>
+</html>
