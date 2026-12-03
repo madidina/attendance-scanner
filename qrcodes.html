@@ -5,19 +5,32 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Student QR codes</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <style>
   *{box-sizing:border-box}
   body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f5f6fa;color:#1d1f2b}
   header{padding:16px;max-width:700px;margin:0 auto}
   h1{font-size:22px;margin:0 0 4px}
+  h2{font-size:17px;margin:0 0 4px}
   p{color:#6b7085;font-size:14px;margin:0 0 12px}
   label{display:block;font-size:13px;color:#6b7085;margin:10px 0 6px}
-  select{width:100%;font-size:16px;padding:12px;border:1px solid #d9dce6;border-radius:10px;background:#fff}
+  select,input[type=text]{width:100%;font-size:16px;padding:12px;border:1px solid #d9dce6;border-radius:10px;background:#fff}
   .bar{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
   button,a.btn{font-size:16px;font-weight:600;padding:12px 16px;border:0;border-radius:10px;background:#5034ff;color:#fff;cursor:pointer;text-decoration:none}
   button.secondary,a.btn.secondary{background:#e9ebf5;color:#1d1f2b}
+  button:disabled{opacity:.5;cursor:default}
   #msg{margin-top:10px;font-size:14px;min-height:18px}
   #msg.err{color:#e0334c}
+  .box{background:#fff;border-radius:14px;padding:16px;margin-top:18px;box-shadow:0 1px 4px rgba(0,0,0,.06)}
+  .picker{border:1px solid #d9dce6;border-radius:12px;padding:12px;margin-top:12px;background:#fafbff}
+  .picker .opts{max-height:260px;overflow:auto;margin:8px 0}
+  .picker label.opt{display:flex;align-items:center;gap:10px;margin:0;padding:10px 4px;border-bottom:1px solid #eef0f6;color:#1d1f2b;font-size:15px}
+  .picker input[type=checkbox]{width:auto;margin:0;flex:0 0 auto}
+  .check{display:flex;align-items:center;gap:10px;color:#1d1f2b;font-size:15px}
+  .check input{width:auto;margin:0}
+  progress{width:100%;height:14px;margin-top:12px}
+  #up-log{font-size:14px;margin-top:10px;color:#1d1f2b}
+  #up-log .bad{color:#e0334c}
   #pages{max-width:700px;margin:0 auto;padding:0 16px 40px}
   .page{background:#fff;border-radius:12px;padding:28px 16px;margin-bottom:16px;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,.06)}
   .page .qr{display:flex;justify-content:center;margin-bottom:22px}
@@ -42,7 +55,7 @@
   <h1>Student QR codes</h1>
   <p id="board-name">Loading…</p>
 
-  <div id="setup" class="hidden" style="display:none">
+  <div id="setup" style="display:none">
     <label for="c-first">Column for First Name</label>
     <select id="c-first"></select>
     <label for="c-last">Column for Last Name</label>
@@ -53,6 +66,23 @@
       <button id="btn-gen">Generate (1 QR code per page)</button>
       <button id="btn-print" class="secondary" style="display:none">Print / Save as PDF</button>
       <a class="btn secondary" href="index.html">← Back to the app</a>
+    </div>
+
+    <div class="box">
+      <h2>Upload the QR codes to monday.com</h2>
+      <p>Creates one PDF per student (QR code + the names/ID chosen above) and adds it to that student's row.</p>
+      <label for="c-file">File column that will receive the PDFs</label>
+      <select id="c-file"></select>
+      <button id="btn-pick-file" class="secondary" style="margin-top:10px">+ Add or remove file columns</button>
+      <div id="picker-file" class="picker" style="display:none"></div>
+      <div id="new-file-wrap">
+        <label for="new-file">Name of the new column (created if it doesn't exist)</label>
+        <input id="new-file" type="text" value="QR code">
+      </div>
+      <label class="check" style="margin-top:14px"><input id="skip" type="checkbox" checked> Skip students who already have a file in this column</label>
+      <div class="bar"><button id="btn-upload">Upload PDFs to monday.com</button></div>
+      <progress id="pbar" value="0" max="1" style="display:none"></progress>
+      <div id="up-log"></div>
     </div>
   </div>
   <div id="msg"></div>
@@ -80,6 +110,7 @@ async function gql(query, variables){
 }
 function esc(s){ return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function fail(t){ $("msg").className = "err"; $("msg").textContent = t; }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function fillSelect(sel, saved, guess){
   const opts = [`<option value="">(none)</option>`, `<option value="__name">Item name</option>`]
@@ -91,6 +122,59 @@ function fillSelect(sel, saved, guess){
   if (g) sel.value = g.id;
 }
 
+/* ---------- file column: only the ones you ticked are listed ---------- */
+function pickedFile(){ return get(`pick:${board.id}:file`) || []; }
+function renderFileSelect(selectId){
+  const picked = pickedFile();
+  const cols = columns.filter(c => c.type === "file" && picked.includes(c.id));
+  $("c-file").innerHTML = cols.map(c => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("")
+    + `<option value="">+ New column…</option>`;
+  const wanted = selectId || get(`qrfile:${board.id}`);
+  $("c-file").value = (wanted && cols.some(c => c.id === wanted)) ? wanted : (cols.length ? cols[0].id : "");
+  syncFileSelect();
+}
+function syncFileSelect(){
+  const v = $("c-file").value;
+  $("new-file-wrap").style.display = v ? "none" : "block";
+  if (v) put(`qrfile:${board.id}`, v);
+}
+$("c-file").onchange = syncFileSelect;
+
+function renderPicker(box, items, selected, title, onSave, onCancel){
+  const sel = new Set(selected);
+  box.innerHTML = `<strong>${esc(title)}</strong>
+    <input type="text" class="pk-search" placeholder="Search…" style="margin-top:8px">
+    <div class="opts"></div>
+    <div class="bar"><button class="pk-save">Save</button><button class="pk-cancel secondary">Cancel</button></div>`;
+  const search = box.querySelector(".pk-search"), opts = box.querySelector(".opts");
+  function draw(){
+    const q = search.value.trim().toLowerCase();
+    const shown = items.filter(i => !q || i.label.toLowerCase().includes(q));
+    opts.innerHTML = "";
+    if (!shown.length) opts.innerHTML = `<p style="margin:8px 0">Nothing found.</p>`;
+    shown.forEach(i => {
+      const l = document.createElement("label"); l.className = "opt";
+      const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = sel.has(i.id);
+      cb.onchange = () => { cb.checked ? sel.add(i.id) : sel.delete(i.id); };
+      const s = document.createElement("span"); s.textContent = i.label;
+      l.append(cb, s); opts.appendChild(l);
+    });
+  }
+  search.oninput = draw; draw();
+  box.querySelector(".pk-save").onclick = () => onSave(items.map(i => i.id).filter(id => sel.has(id)));
+  box.querySelector(".pk-cancel").onclick = onCancel;
+}
+$("btn-pick-file").onclick = () => {
+  const box = $("picker-file");
+  const all = columns.filter(c => c.type === "file");
+  if (!all.length) { $("up-log").textContent = "This board has no file column yet. Upload will create one."; return; }
+  box.style.display = "block";
+  renderPicker(box, all.map(c => ({id: c.id, label: c.title})), pickedFile(),
+    "Tick the file columns you want to see",
+    ids => { put(`pick:${board.id}:file`, ids); box.style.display = "none"; renderFileSelect(); },
+    () => { box.style.display = "none"; });
+};
+
 async function init(){
   if (!token || !board) { fail("Open the main app first, connect, and choose your board. Then come back here."); $("board-name").textContent = ""; return; }
   $("board-name").textContent = "Board: " + board.name;
@@ -101,48 +185,61 @@ async function init(){
     fillSelect($("c-first"), saved.first, c => /first|given|pr[ée]nom/i.test(c.title));
     fillSelect($("c-last"),  saved.last,  c => /last|family|surname|^nom$/i.test(c.title));
     fillSelect($("c-id"),    saved.id,    c => c.type === "item_id" || /^\s*(student\s*)?id\s*$/i.test(c.title));
+    renderFileSelect();
     $("setup").style.display = "block";
+    // first time on this board: choose which file columns to show
+    if (get(`pick:${board.id}:file`) === null && columns.some(c => c.type === "file")) $("btn-pick-file").click();
   } catch (e) { fail("Error: " + e.message); }
 }
 
-async function generate(){
+function currentSel(){
   const sel = {first: $("c-first").value, last: $("c-last").value, id: $("c-id").value};
   put("qrcols", sel);
-  $("msg").className = ""; $("msg").textContent = "Loading students…";
-  $("pages").innerHTML = ""; $("btn-print").style.display = "none";
-  const wanted = [...new Set(Object.values(sel).filter(v => v && v !== "__name"))];
-  const fields = "cursor items{ id name" + (wanted.length ? " column_values(ids:$c){ id text }" : "") + " }";
+  return sel;
+}
+function val(it, colId){
+  if (!colId) return "";
+  if (colId === "__name") return it.name;
+  const cv = (it.column_values || []).find(x => x.id === colId);
+  return cv && cv.text ? cv.text : "";
+}
+async function loadStudents(sel, extra){
+  const wanted = [...new Set(Object.values(sel).concat(extra || []).filter(v => v && v !== "__name"))];
+  const fields = "cursor items{ id name" + (wanted.length ? " column_values(ids:$c){ id text value }" : "") + " }";
   const vars = wanted.length ? {b:[board.id], c:wanted} : {b:[board.id]};
   const decl = wanted.length ? "$b:[ID!],$c:[String!]" : "$b:[ID!]";
-  try {
-    let items = [];
-    let d = await gql(`query(${decl}){ boards(ids:$b){ items_page(limit:500){ ${fields} } } }`, vars);
-    let page = d.boards[0].items_page;
+  let items = [];
+  let d = await gql(`query(${decl}){ boards(ids:$b){ items_page(limit:500){ ${fields} } } }`, vars);
+  let page = d.boards[0].items_page;
+  items = items.concat(page.items);
+  while (page.cursor) {
+    const v2 = wanted.length ? {c:wanted, k:page.cursor} : {k:page.cursor};
+    const decl2 = wanted.length ? "$c:[String!],$k:String!" : "$k:String!";
+    d = await gql(`query(${decl2}){ next_items_page(limit:500, cursor:$k){ ${fields} } }`, v2);
+    page = d.next_items_page;
     items = items.concat(page.items);
-    while (page.cursor) {
-      const v2 = wanted.length ? {c:wanted, k:page.cursor} : {k:page.cursor};
-      const decl2 = wanted.length ? "$c:[String!],$k:String!" : "$k:String!";
-      d = await gql(`query(${decl2}){ next_items_page(limit:500, cursor:$k){ ${fields} } }`, v2);
-      page = d.next_items_page;
-      items = items.concat(page.items);
-    }
-    const val = (it, colId) => {
-      if (!colId) return "";
-      if (colId === "__name") return it.name;
-      const cv = (it.column_values || []).find(x => x.id === colId);
-      return cv && cv.text ? cv.text : "";
-    };
+  }
+  return items;
+}
+const LABELS = [["first", "First name"], ["last", "Last name"], ["id", "ID"]];
+
+/* ---------- on-screen pages / print ---------- */
+async function generate(){
+  const sel = currentSel();
+  $("msg").className = ""; $("msg").textContent = "Loading students…";
+  $("pages").innerHTML = ""; $("btn-print").style.display = "none";
+  try {
+    const items = await loadStudents(sel);
     const box = $("pages");
     items.forEach(it => {
       const p = document.createElement("div");
       p.className = "page";
       const qr = document.createElement("div"); qr.className = "qr";
       p.appendChild(qr);
-      const rows = [["First name", val(it, sel.first)], ["Last name", val(it, sel.last)], ["ID", val(it, sel.id)]];
-      rows.forEach(([label, v], i) => {
-        if (!sel[["first","last","id"][i]]) return;
+      LABELS.forEach(([key, label]) => {
+        if (!sel[key]) return;
         const l = document.createElement("div"); l.className = "line";
-        l.innerHTML = `<span>${label}</span><b>${esc(v)}</b>`;
+        l.innerHTML = `<span>${label}</span><b>${esc(val(it, sel[key]))}</b>`;
         p.appendChild(l);
       });
       box.appendChild(p);
@@ -154,8 +251,111 @@ async function generate(){
   } catch (e) { fail("Error: " + e.message); }
 }
 
+/* ---------- PDF per student + upload ---------- */
+function makePdf(it, sel){
+  if (!window.jspdf || !window.QRCode) throw new Error("PDF/QR libraries did not load (check your internet connection).");
+  const holder = document.createElement("div");
+  holder.style.cssText = "position:fixed;left:-9999px;top:0";
+  document.body.appendChild(holder);
+  let dataUrl;
+  try {
+    new QRCode(holder, {text: String(it.id), width: 560, height: 560, correctLevel: QRCode.CorrectLevel.M});
+    const canvas = holder.querySelector("canvas"), img = holder.querySelector("img");
+    dataUrl = canvas ? canvas.toDataURL("image/png") : (img && img.src);
+  } finally { holder.remove(); }
+  if (!dataUrl) throw new Error("Could not draw the QR code.");
+
+  const doc = new window.jspdf.jsPDF({unit: "mm", format: "a4"});
+  doc.addImage(dataUrl, "PNG", 50, 40, 110, 110);
+  let y = 175;
+  const rows = LABELS.filter(([k]) => sel[k]).map(([k, label]) => [label, val(it, sel[k])]);
+  if (!rows.length) rows.push(["Name", it.name]);
+  rows.forEach(([label, v]) => {
+    doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(110, 112, 133);
+    doc.text(label.toUpperCase(), 105, y, {align: "center"});
+    doc.setFont("helvetica", "bold"); doc.setFontSize(22); doc.setTextColor(29, 31, 43);
+    doc.text(String(v || "-"), 105, y + 9, {align: "center", maxWidth: 180});
+    y += 24;
+  });
+  return doc.output("blob");
+}
+function fileName(it, sel){
+  const clean = s => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^\w.-]+/g, "_").replace(/^_+|_+$/g, "");
+  const parts = [val(it, sel.last), val(it, sel.first), val(it, sel.id)].map(clean).filter(Boolean);
+  return (parts.join("_") || ("student_" + it.id)) + ".pdf";
+}
+
+async function uploadFile(itemId, colId, blob, filename){
+  if (!/^\d+$/.test(String(itemId)) || !/^[\w-]+$/.test(colId)) throw new Error("Unexpected ID format.");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const fd = new FormData();
+    fd.append("query", `mutation($file: File!){ add_file_to_column(item_id: ${itemId}, column_id: "${colId}", file: $file){ id } }`);
+    fd.append("variables[file]", blob, filename);
+    const r = await fetch("https://api.monday.com/v2/file", {method: "POST",
+      headers: {"Authorization": token, "API-Version": "2024-10"}, body: fd});
+    if (r.status === 429 && attempt === 0) { await sleep(6000); continue; }   // rate limit: wait, retry once
+    const j = await r.json();
+    if (j.errors && j.errors.length) throw new Error(j.errors[0].message);
+    if (j.error_message) throw new Error(j.error_message);
+    return j.data;
+  }
+  throw new Error("Rate limit reached, try again in a minute.");
+}
+function hasFile(it, colId){
+  const cv = (it.column_values || []).find(x => x.id === colId);
+  try { return !!cv && !!cv.value && (JSON.parse(cv.value).files || []).length > 0; } catch { return false; }
+}
+
+async function uploadAll(){
+  const btn = $("btn-upload"), log = $("up-log"), bar = $("pbar");
+  btn.disabled = true; log.className = ""; log.textContent = "";
+  try {
+    const sel = currentSel();
+    let colId = $("c-file").value;
+    if (!colId) {                                   // no file column chosen: create it
+      const title = $("new-file").value.trim() || "QR code";
+      log.textContent = "Creating column “" + title + "”…";
+      const d = await gql("mutation($b:ID!,$t:String!){ create_column(board_id:$b, title:$t, column_type:file){ id title } }",
+        {b: board.id, t: title});
+      colId = d.create_column.id;
+      columns.push({id: colId, title: d.create_column.title, type: "file"});
+      put(`pick:${board.id}:file`, pickedFile().concat(colId));
+      renderFileSelect(colId);
+    }
+    log.textContent = "Loading students…";
+    const items = await loadStudents(sel, [colId]);
+    const skip = $("skip").checked;
+    let ok = 0, skipped = 0, aborted = "";
+    const failed = [];
+    bar.style.display = "block"; bar.max = items.length || 1; bar.value = 0;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      log.textContent = `Uploading ${i + 1} / ${items.length} – ${it.name}`;
+      if (skip && hasFile(it, colId)) { skipped++; bar.value = i + 1; continue; }
+      try {
+        await uploadFile(it.id, colId, makePdf(it, sel), fileName(it, sel));
+        ok++;
+      } catch (e) {
+        if (e instanceof TypeError) {               // the browser could not reach monday.com's upload service
+          aborted = "The browser could not send the file to monday.com (" + e.message + "). It may block uploads made from a web page.";
+          break;
+        }
+        failed.push(`${it.name}: ${e.message}`);
+      }
+      bar.value = i + 1;
+      await sleep(250);
+    }
+    log.innerHTML = `<b>${aborted ? "Stopped." : "Done."}</b> ${ok} uploaded, ${skipped} skipped, ${failed.length + (aborted ? 1 : 0)} failed.`
+      + (aborted ? `<div class="bad">${esc(aborted)}</div>` : "")
+      + failed.map(f => `<div class="bad">${esc(f)}</div>`).join("");
+  } catch (e) {
+    log.innerHTML = `<span class="bad">Error: ${esc(e.message)}</span>`;
+  } finally { btn.disabled = false; }
+}
+
 $("btn-gen").onclick = generate;
 $("btn-print").onclick = () => window.print();
+$("btn-upload").onclick = uploadAll;
 init();
 </script>
 </body>

@@ -36,6 +36,10 @@
   #result.ok{background:var(--ok);color:#fff}
   #result.already{background:var(--warn);color:#fff}
   #result.none,#result.error{background:var(--bad);color:#fff}
+  .picker{border:1px solid #d9dce6;border-radius:12px;padding:12px;margin-top:12px;background:#fafbff}
+  .picker .opts{max-height:260px;overflow:auto;margin:8px 0}
+  .picker label.opt{display:flex;align-items:center;gap:10px;margin:0;padding:10px 4px;border-bottom:1px solid #eef0f6;color:var(--ink);font-size:15px}
+  .picker input[type=checkbox]{width:auto;margin:0;flex:0 0 auto}
 </style>
 </head>
 <body>
@@ -65,6 +69,8 @@
     <label for="board">Choose your board</label>
     <select id="board"></select>
     <button id="btn-board">Continue</button>
+    <button id="btn-pick-boards" class="secondary">+ Add or remove boards</button>
+    <div id="picker-boards" class="picker hidden"></div>
     <div class="err" id="err-board"></div>
   </div>
 </section>
@@ -77,6 +83,8 @@
   <div class="card">
     <label for="column">Select a lecture (checkbox column)</label>
     <select id="column"></select>
+    <button id="btn-pick-cols" class="secondary">+ Add or remove lectures</button>
+    <div id="picker-cols" class="picker hidden"></div>
     <label for="new-col">…or create a new lecture</label>
     <div class="row">
       <input id="new-col" placeholder="e.g. Lecture 5 – 2 Dec">
@@ -178,11 +186,10 @@ async function loadBoards(){
   try {
     if (!state.me) state.me = (await gql("{ me { name } }")).me.name;
     $("who").textContent = "Connected as " + state.me;
-    const d = await gql("{ boards(limit: 100, order_by: used_at) { id name } }");
-    const boards = d.boards.filter(b => !/^Subitems of/i.test(b.name));
-    $("board").innerHTML = boards.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("");
-    if (state.board && boards.some(b => b.id === state.board.id)) $("board").value = state.board.id;
+    $("picker-boards").classList.add("hidden");
+    renderBoardSelect();
     show("s-board");
+    if (!myBoards().length) openBoardPicker();   // first time: choose your boards
   } catch (e) {
     $("err-connect").textContent = "Error: " + e.message;
     show("s-connect");
@@ -190,27 +197,117 @@ async function loadBoards(){
 }
 $("btn-board").onclick = async () => {
   const sel = $("board");
-  if (!sel.value) { $("err-board").textContent = "No board selected."; return; }
+  if (!sel.value) { $("err-board").textContent = "Add a board first (button above)."; return; }
   state.board = {id: sel.value, name: sel.options[sel.selectedIndex].text};
   store.set("board", state.board);
   await loadColumns();
 };
 $("btn-back-board").onclick = loadBoards;
 
+/* ---------- pickers: only the boards / columns you ticked are listed ---------- */
+function renderPicker(box, items, selected, title, onSave, onCancel){
+  const sel = new Set(selected);
+  box.innerHTML = `<strong>${esc(title)}</strong>
+    <input class="pk-search" placeholder="Search…" style="margin-top:8px">
+    <div class="opts"></div>
+    <div class="row"><button class="pk-save">Save</button><button class="pk-cancel secondary">Cancel</button></div>`;
+  const search = box.querySelector(".pk-search"), opts = box.querySelector(".opts");
+  function draw(){
+    const q = search.value.trim().toLowerCase();
+    const shown = items.filter(i => !q || i.label.toLowerCase().includes(q));
+    opts.innerHTML = "";
+    if (!shown.length) opts.innerHTML = `<p class="sub" style="margin:8px 0">Nothing found.</p>`;
+    shown.forEach(i => {
+      const l = document.createElement("label"); l.className = "opt";
+      const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = sel.has(i.id);
+      cb.onchange = () => { cb.checked ? sel.add(i.id) : sel.delete(i.id); };
+      const s = document.createElement("span"); s.textContent = i.label;
+      l.append(cb, s); opts.appendChild(l);
+    });
+  }
+  search.oninput = draw; draw();
+  box.querySelector(".pk-save").onclick = () => onSave(items.map(i => i.id).filter(id => sel.has(id)));
+  box.querySelector(".pk-cancel").onclick = onCancel;
+}
+
+function myBoards(){ return store.get("myBoards", []); }
+function renderBoardSelect(){
+  const mine = myBoards();
+  $("board").innerHTML = mine.length
+    ? mine.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("")
+    : `<option value="">No board yet – tap “Add or remove boards”</option>`;
+  if (state.board && mine.some(b => b.id === state.board.id)) $("board").value = state.board.id;
+}
+async function fetchAllBoards(){
+  let all = [];
+  for (let p = 1; p <= 20; p++) {
+    const d = await gql("query($p:Int){ boards(limit: 100, page: $p, order_by: used_at) { id name } }", {p});
+    all = all.concat(d.boards);
+    if (d.boards.length < 100) break;
+  }
+  const seen = new Set();
+  return all.filter(b => !/^Subitems of/i.test(b.name) && !seen.has(b.id) && seen.add(b.id));
+}
+async function openBoardPicker(){
+  $("err-board").textContent = "";
+  const box = $("picker-boards");
+  box.classList.remove("hidden");
+  box.innerHTML = `<p class="sub" style="margin:0">Loading your boards…</p>`;
+  try {
+    const all = await fetchAllBoards();
+    renderPicker(box, all.map(b => ({id: b.id, label: b.name})), myBoards().map(b => b.id),
+      "Tick the boards you want to see",
+      ids => {
+        const names = Object.fromEntries(all.map(b => [b.id, b.name]));
+        store.set("myBoards", ids.map(id => ({id, name: names[id]})));
+        box.classList.add("hidden");
+        renderBoardSelect();
+      },
+      () => box.classList.add("hidden"));
+  } catch (e) {
+    box.classList.add("hidden");
+    $("err-board").textContent = "Could not load your boards: " + e.message;
+  }
+}
+$("btn-pick-boards").onclick = openBoardPicker;
+
+function pickedCols(type){ return store.get(`pick:${state.board.id}:${type}`, null); }
+function setPickedCols(type, ids){ store.set(`pick:${state.board.id}:${type}`, ids); }
+function renderLectureSelect(selectId){
+  const picked = pickedCols("checkbox") || [];
+  const cols = state.cols.filter(c => c.type === "checkbox" && picked.includes(c.id));
+  $("column").innerHTML = cols.length
+    ? cols.map(c => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("")
+    : `<option value="">No lecture yet – add or create one</option>`;
+  const wanted = selectId || (state.column && state.column.id);
+  if (wanted && cols.some(c => c.id === wanted)) $("column").value = wanted;
+  syncColumn();
+}
+function openColPicker(){
+  $("err-lecture").textContent = "";
+  const box = $("picker-cols");
+  const all = state.cols.filter(c => c.type === "checkbox");
+  if (!all.length) { $("err-lecture").textContent = "This board has no checkbox column yet. Create a lecture below."; return; }
+  box.classList.remove("hidden");
+  renderPicker(box, all.map(c => ({id: c.id, label: c.title})), pickedCols("checkbox") || [],
+    "Tick the lectures you want to see",
+    ids => { setPickedCols("checkbox", ids); box.classList.add("hidden"); renderLectureSelect(); },
+    () => box.classList.add("hidden"));
+}
+$("btn-pick-cols").onclick = openColPicker;
+
 /* ---------- 3. lecture (column) ---------- */
 async function loadColumns(selectId){
   $("err-lecture").textContent = "";
   try {
     const d = await gql("query($b:[ID!]){ boards(ids:$b){ columns{ id title type } } }", {b: [state.board.id]});
-    const cols = d.boards[0].columns.filter(c => c.type === "checkbox");
+    state.cols = d.boards[0].columns;
     $("board-name").textContent = "Board: " + state.board.name;
-    $("column").innerHTML = cols.length
-      ? cols.map(c => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("")
-      : `<option value="">No lecture yet – create one below</option>`;
-    const wanted = selectId || (state.column && state.column.id);
-    if (wanted && cols.some(c => c.id === wanted)) $("column").value = wanted;
-    syncColumn();
+    $("picker-cols").classList.add("hidden");
+    renderLectureSelect(selectId);
     show("s-lecture");
+    // first time on this board: choose which lectures to show
+    if (pickedCols("checkbox") === null && state.cols.some(c => c.type === "checkbox")) openColPicker();
   } catch (e) {
     $("err-board").textContent = "Error: " + e.message;
     show("s-board");
@@ -234,8 +331,10 @@ $("btn-create-col").onclick = async () => {
     const d = await gql(
       "mutation($b:ID!,$t:String!){ create_column(board_id:$b, title:$t, column_type:checkbox){ id title } }",
       {b: state.board.id, t: title});
+    const newId = d.create_column.id;
+    setPickedCols("checkbox", (pickedCols("checkbox") || []).concat(newId));  // a new lecture is shown automatically
     $("new-col").value = "";
-    await loadColumns(d.create_column.id);
+    await loadColumns(newId);
   } catch (e) { $("err-lecture").textContent = "Could not create: " + e.message; }
 };
 
