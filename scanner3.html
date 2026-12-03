@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attendance Scanner</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/monday-sdk-js@0.5.5/dist/main.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<style>
+  body { font-family: -apple-system, sans-serif; margin: 16px; background: #fff; color: #111; }
+  button { font-size: 18px; padding: 14px; width: 100%; margin-bottom: 12px; }
+  canvas { width: 100%; max-height: 50vh; object-fit: contain; background: #000; }
+  video { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0.01; }
+  input { font-size: 18px; width: 100%; box-sizing: border-box; padding: 10px; margin: 0 0 12px; }
+  #gen { white-space: pre-wrap; margin-bottom: 24px; }
+  select { font-size: 18px; width: 100%; padding: 10px; margin: 6px 0 12px; }
+  #qr.ok { color: #00794a; } #qr.warn { color: #b35c00; } #qr.bad { color: #c0182b; }
+  #qr { font-size: 22px; font-weight: bold; overflow-wrap: anywhere; }
+  #result { font-size: 16px; white-space: pre-wrap; margin: 12px 0; }
+</style>
+</head>
+<body>
+<h2>Attendance Scanner</h2>
+<label for="lecture">Lecture</label>
+<select id="lecture"><option value="">Loading...</option></select>
+<button id="start">Start camera</button>
+<button id="rotate">Rotate picture</button>
+<button id="stop">Stop</button>
+<div id="qr">Choose a lecture, then start the camera.</div>
+<canvas id="canvas" width="480" height="640"></canvas>
+<div id="result">Waiting.</div>
+
+<hr>
+<h2>QR codes des étudiants</h2>
+<label for="qrcol">Colonne Fichiers pour les QR codes</label>
+<select id="qrcol"></select>
+<input id="newname" value="QR Code" aria-label="Nom de la nouvelle colonne">
+<label for="first">Prénom</label>
+<select id="first"></select>
+<label for="last">Nom</label>
+<select id="last"></select>
+<button id="prepare">Vérifier les étudiants</button>
+<button id="generate" hidden></button>
+<div id="gen" role="status"></div>
+<video id="video" playsinline muted></video>
+<script>
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const result = document.getElementById('result');
+let stream = null, worker = null, timer = null, frames = 0, run = 0;
+
+function stop() {
+  run++;
+  clearInterval(timer);
+  if (worker) worker.terminate();
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  worker = stream = null;
+  video.srcObject = null;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+let turns = isIOS ? 1 : 0; // quarter turns clockwise
+try {
+  const saved = localStorage.getItem('turns');
+  if (saved !== null) turns = Number(saved) % 4;
+} catch (e) {}
+
+function show(source, w, h) {
+  const cw = turns % 2 ? h : w, ch = turns % 2 ? w : h;
+  if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+  ctx.save();
+  ctx.translate(cw / 2, ch / 2);
+  ctx.rotate(turns * Math.PI / 2);
+  ctx.drawImage(source, -w / 2, -h / 2, w, h);
+  ctx.restore();
+  frames++;
+  result.textContent = 'Camera running (frame ' + frames + ')';
+  if (!window.jsQR) { result.textContent += '\nQR library did not load.'; return; }
+  const image = ctx.getImageData(0, 0, cw, ch);
+  const code = jsQR(image.data, cw, ch);
+  if (code && code.data) handleCode(code.data);
+}
+
+async function openCamera() {
+  stop();
+  frames = 0;
+  const mine = run;
+  const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+  if (mine !== run) { s.getTracks().forEach(t => t.stop()); throw new Error('cancelled'); }
+  stream = s;
+}
+
+async function startWithVideo() { // computers and other devices
+  try {
+    await openCamera();
+    video.srcObject = stream;
+    await video.play();
+    timer = setInterval(() => {
+      if (video.videoWidth) show(video, video.videoWidth, video.videoHeight);
+    }, 100);
+  } catch (e) { result.textContent = 'FAILED: ' + e.name + ' - ' + e.message; }
+}
+
+const workerCode = `
+onmessage = async (event) => {
+  try {
+    if (!self.MediaStreamTrackProcessor) throw new Error('MediaStreamTrackProcessor not available');
+    const reader = new MediaStreamTrackProcessor({ track: event.data }).readable.getReader();
+    let last = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (Date.now() - last > 100) {
+        last = Date.now();
+        const bitmap = await createImageBitmap(value);
+        postMessage({ bitmap }, [bitmap]);
+      }
+      value.close();
+    }
+  } catch (e) { postMessage({ error: e.name + ' - ' + e.message }); }
+};`;
+
+async function startWithoutVideo() { // iPhone: avoids full screen
+  try {
+    await openCamera();
+    result.textContent = 'Starting...';
+    worker = new Worker(URL.createObjectURL(new Blob([workerCode], { type: 'text/javascript' })));
+    worker.onmessage = ({ data }) => {
+      if (data.error) { result.textContent = 'FAILED: ' + data.error; return; }
+      show(data.bitmap, data.bitmap.width, data.bitmap.height);
+      data.bitmap.close();
+    };
+    const track = stream.getVideoTracks()[0].clone();
+    worker.postMessage(track, [track]);
+  } catch (e) { result.textContent = 'FAILED: ' + e.name + ' - ' + e.message; }
+}
+
+document.getElementById('start').onclick = () => {
+  if (!lecture.value) { say('Choose a lecture first.', 'warn'); return; }
+  lastId = null;
+  say('Point the camera at a QR code.', '');
+  if (isIOS) startWithoutVideo(); else startWithVideo();
+};
+document.getElementById('rotate').onclick = () => {
+  turns = (turns + 1) % 4;
+  try { localStorage.setItem('turns', turns); } catch (e) {}
+};
+
+document.getElementById('stop').onclick = () => { stop(); result.textContent = 'Stopped.'; };
+
+// ---- monday.com: uses the logged-in user's session, no personal token ----
+const monday = window.mondaySdk ? window.mondaySdk() : null;
+const lecture = document.getElementById('lecture');
+let boardId = null, busy = false, lastId = null;
+
+function say(text, kind) {
+  const el = document.getElementById('qr');
+  el.textContent = text;
+  el.className = kind;
+}
+
+async function api(query, variables) {
+  const response = await monday.api(query, { variables });
+  if (response.errors || !response.data) {
+    throw new Error(response.errors ? response.errors[0].message : response.error_message || 'No data');
+  }
+  return response.data;
+}
+
+async function loadLectures() {
+  try {
+    if (!monday) throw new Error('monday library did not load');
+    const context = (await monday.get('context')).data;
+    boardId = String(context.boardId || context.boardIds[0]);
+    const data = await api('query ($b: [ID!]) { boards(ids: $b) { columns { id title type } } }', { b: [boardId] });
+    const columns = data.boards[0].columns.filter(c => c.type === 'checkbox');
+    lecture.replaceChildren(new Option(columns.length ? 'Choose a lecture' : 'No checkbox column on this board', ''));
+    columns.forEach(c => lecture.add(new Option(c.title, c.id)));
+    fillQrChoices(data.boards[0].columns);
+  } catch (e) { say('Could not load the board: ' + e.message, 'bad'); }
+}
+
+async function handleCode(text) {
+  const match = text.match(/\d{5,}/);
+  const id = match ? match[0] : text;
+  const column = lecture.value;
+  if (busy || !column || id === lastId) return;
+  busy = true;
+  lastId = id;
+  try {
+    if (!match) { say('Not found on this board', 'bad'); return; }
+    say('Checking...', '');
+    const data = await api(
+      'query ($i: [ID!], $c: [String!]) { items(ids: $i) { name board { id } column_values(ids: $c) { ... on CheckboxValue { checked } } } }',
+      { i: [id], c: [column] });
+    const item = data.items[0];
+    if (!item || String(item.board.id) !== boardId) { say('Not found on this board', 'bad'); return; }
+    if (item.column_values[0] && item.column_values[0].checked) { say('Already checked: ' + item.name, 'warn'); return; }
+    await api(
+      'mutation ($b: ID!, $i: ID!, $c: String!, $v: JSON!) { change_column_value(board_id: $b, item_id: $i, column_id: $c, value: $v) { id } }',
+      { b: boardId, i: id, c: column, v: JSON.stringify({ checked: 'true' }) });
+    say('Checked: ' + item.name, 'ok');
+  } catch (e) {
+    lastId = null; // allow a new try
+    say('NOT saved: ' + e.message, 'bad');
+  } finally { busy = false; }
+}
+
+lecture.onchange = () => { lastId = null; say('Lecture selected. Start the camera.', ''); };
+loadLectures();
+
+// ---- QR codes: one PNG per student, only where the file cell is empty ----
+const $ = id => document.getElementById(id);
+let plan = null, working = false;
+
+function fillQrChoices(all, selected) {
+  const files = all.filter(c => c.type === 'file');
+  $('qrcol').replaceChildren(...files.map(c => new Option(c.title, c.id)), new Option('+ Créer une nouvelle colonne', ''));
+  const preferred = files.find(c => c.id === selected) || files.find(c => /qr/i.test(c.title));
+  $('qrcol').value = preferred ? preferred.id : '';
+  $('newname').hidden = $('qrcol').value !== '';
+  if (selected) return; // keep the name choices
+  const texts = all.filter(c => c.type === 'text');
+  [['first', /pr[ée]nom|first/i, 'Aucun'], ['last', /^nom|last/i, 'Nom de la ligne']].forEach(([id, pattern, none]) => {
+    $(id).replaceChildren(new Option(none, ''), ...texts.map(c => new Option(c.title, c.id)));
+    const found = texts.find(c => pattern.test(c.title));
+    if (found) $(id).value = found.id;
+  });
+}
+
+function hasFile(cell) {
+  if (!cell) return false;
+  if (cell.text) return true;
+  try { return JSON.parse(cell.value).files.length > 0; } catch (e) { return false; }
+}
+
+async function allItems(columnIds) {
+  const fields = 'cursor items { id name column_values(ids: $c) { id text value } }';
+  const data = await api('query ($b: [ID!], $c: [String!]) { boards(ids: $b) { items_page(limit: 100) { ' + fields + ' } } }',
+    { b: [boardId], c: columnIds });
+  let page = data.boards[0].items_page;
+  const items = [...page.items];
+  while (page.cursor) {
+    page = (await api('query ($k: String!, $c: [String!]) { next_items_page(limit: 100, cursor: $k) { ' + fields + ' } }',
+      { k: page.cursor, c: columnIds })).next_items_page;
+    items.push(...page.items);
+  }
+  return items;
+}
+
+function resetPlan() { plan = null; $('generate').hidden = true; $('gen').textContent = ''; }
+['first', 'last', 'newname'].forEach(id => $(id).oninput = resetPlan);
+$('qrcol').onchange = () => { $('newname').hidden = $('qrcol').value !== ''; resetPlan(); };
+
+async function prepare() {
+  resetPlan();
+  const column = $('qrcol').value, title = $('newname').value.trim();
+  const first = $('first').value, last = $('last').value;
+  if (!boardId) throw new Error('Tableau non chargé');
+  if (!column && !title) throw new Error('Donnez un nom à la nouvelle colonne');
+  $('gen').textContent = 'Lecture du tableau...';
+  let target = column;
+  if (!target) { // reuse a file column that already has this name
+    const data = await api('query ($b: [ID!]) { boards(ids: $b) { columns { id title type } } }', { b: [boardId] });
+    const same = data.boards[0].columns.find(c => c.type === 'file' && c.title.toLowerCase() === title.toLowerCase());
+    if (same) target = same.id;
+  }
+  const ids = [target, first, last].filter(Boolean);
+  const items = await allItems(ids.length ? ids : ['name']);
+  const cell = (item, id) => item.column_values.find(v => v.id === id);
+  const todo = items.filter(i => !target || !hasFile(cell(i, target))).map(i => ({
+    id: i.id,
+    label: [first ? cell(i, first)?.text : '', last ? cell(i, last)?.text : i.name].filter(Boolean).join(' ') || i.name
+  }));
+  plan = { column: target, title, todo };
+  $('gen').textContent = todo.length + ' QR code(s) à créer, ' + (items.length - todo.length) + ' étudiant(s) ignoré(s) (fichier déjà présent).' +
+    (target ? '' : '\nLa colonne « ' + title + ' » sera créée.');
+  $('generate').textContent = 'Générer ' + todo.length + ' QR code(s)';
+  $('generate').hidden = todo.length === 0;
+}
+
+async function qrImage(id, label) {
+  const holder = document.createElement('div');
+  new QRCode(holder, { text: String(id), width: 500, height: 500, correctLevel: QRCode.CorrectLevel.M });
+  const page = document.createElement('canvas');
+  page.width = 600; page.height = 720;
+  const g = page.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, 600, 720);
+  g.drawImage(holder.querySelector('canvas'), 50, 50, 500, 500);
+  g.fillStyle = '#000'; g.textAlign = 'center';
+  g.font = 'bold 36px sans-serif'; g.fillText(label, 300, 620, 560);
+  g.font = '28px sans-serif'; g.fillText(String(id), 300, 670, 560);
+  const blob = await new Promise(done => page.toBlob(done, 'image/png'));
+  return new File([blob], 'QR-' + id + '.png', { type: 'image/png' });
+}
+
+async function generate() {
+  if (!plan) return;
+  const job = plan;
+  $('generate').hidden = true;
+  if (!window.QRCode) throw new Error('La bibliothèque QR ne s\'est pas chargée');
+  if (!job.column) {
+    const data = await api('mutation ($b: ID!, $t: String!) { create_column(board_id: $b, title: $t, column_type: file) { id } }',
+      { b: boardId, t: job.title });
+    job.column = data.create_column.id;
+    fillQrChoices([...$('qrcol').options].filter(o => o.value).map(o => ({ id: o.value, title: o.text, type: 'file' }))
+      .concat({ id: job.column, title: job.title, type: 'file' }), job.column);
+  }
+  let done = 0, skipped = 0;
+  for (const student of job.todo) {
+    $('gen').textContent = 'Envoi ' + (done + skipped + 1) + ' / ' + job.todo.length + ' : ' + student.label;
+    try {
+      // check again just before sending, so an existing file is never doubled
+      const now = await api('query ($i: [ID!], $c: [String!]) { items(ids: $i) { column_values(ids: $c) { id text value } } }',
+        { i: [student.id], c: [job.column] });
+      if (hasFile(now.items[0].column_values[0])) { skipped++; continue; }
+      await api('mutation ($file: File!, $i: ID!, $c: String!) { add_file_to_column(item_id: $i, column_id: $c, file: $file) { id } }',
+        { file: await qrImage(student.id, student.label), i: student.id, c: job.column });
+      done++;
+    } catch (e) {
+      throw new Error('Arrêt sur ' + student.label + ' après ' + done + ' envoi(s) : ' + e.message);
+    }
+  }
+  $('gen').textContent = 'Terminé : ' + done + ' QR code(s) ajouté(s)' + (skipped ? ', ' + skipped + ' ignoré(s)' : '') + '.';
+}
+
+async function guard(task) {
+  if (working) return;
+  working = true;
+  const controls = ['qrcol', 'newname', 'first', 'last', 'prepare', 'generate'];
+  controls.forEach(id => $(id).disabled = true);
+  try { await task(); }
+  catch (e) { plan = null; $('gen').textContent = 'ERREUR : ' + (e.message || JSON.stringify(e)); }
+  finally { working = false; controls.forEach(id => $(id).disabled = false); }
+}
+$('prepare').onclick = () => guard(prepare);
+$('generate').onclick = () => guard(generate);
+</script>
+</body>
+</html>
